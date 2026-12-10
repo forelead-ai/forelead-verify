@@ -1,0 +1,66 @@
+{
+  "format": "forelead-audit-export-v1",
+  "workspaceId": "ws-example",
+  "exportedAt": "2026-10-02T12:00:00Z",
+  "selection": {
+    "from": "2026-10-01T00:00:00Z"
+  },
+  "contiguous": true,
+  "firstSequence": 1,
+  "lastSequence": 5,
+  "chainHead": {
+    "sequence": 5,
+    "hash": "cd203692c0422cccd89826200daaf854ff7ff604fdfb4520ca83809795cae3c1"
+  },
+  "events": [
+    {
+      "sequence": 1,
+      "occurredAt": "2026-10-01T08:00:00Z",
+      "kind": "task.created",
+      "payload": "{\"taskId\":\"task-example-1\"}",
+      "prevHash": "",
+      "hash": "2d736ac0fafbf7cf93e0112737b5e0ea608f1cbfeb318adc022489f6d76eb32a"
+    },
+    {
+      "sequence": 2,
+      "occurredAt": "2026-10-01T09:00:00Z",
+      "kind": "task.transitioned",
+      "payload": "{\"taskId\":\"task-example-1\",\"to\":\"review\"}",
+      "prevHash": "2d736ac0fafbf7cf93e0112737b5e0ea608f1cbfeb318adc022489f6d76eb32a",
+      "hash": "ae8e5a39579b617a014c040a534a047b8b0d5de635768c2a60511799173cf0ef"
+    },
+    {
+      "sequence": 3,
+      "occurredAt": "2026-10-01T10:00:00Z",
+      "kind": "record.versioned",
+      "payload": "{\"recordId\":\"task-example-1\",\"version\":1}",
+      "prevHash": "ae8e5a39579b617a014c040a534a047b8b0d5de635768c2a60511799173cf0ef",
+      "hash": "616ef0fa4a7419bbf5c11d46e2a8f0878e014875381ad970202c46a8c244b7ca"
+    },
+    {
+      "sequence": 4,
+      "occurredAt": "2026-10-01T11:00:00Z",
+      "kind": "record.signed",
+      "payload": "{\"contentHash\":\"3d34539b093965f2a3bdaf01fb3dfa2c7a7253eb42a446c31033696883f82b24\",\"recordId\":\"task-example-1\",\"signatureId\":\"sig-example-1\",\"version\":1}",
+      "prevHash": "616ef0fa4a7419bbf5c11d46e2a8f0878e014875381ad970202c46a8c244b7ca",
+      "hash": "817999a7107441bd9fd97218e10c5b04fe37a3ec2f1c201a6425d9abbc84675b"
+    },
+    {
+      "sequence": 5,
+      "occurredAt": "2026-10-01T12:00:00Z",
+      "kind": "task.transitioned",
+      "payload": "{\"taskId\":\"task-example-1\",\"to\":\"done\"}",
+      "prevHash": "817999a7107441bd9fd97218e10c5b04fe37a3ec2f1c201a6425d9abbc84675b",
+      "hash": "cd203692c0422cccd89826200daaf854ff7ff604fdfb4520ca83809795cae3c1"
+    }
+  ],
+  "records": [
+    {
+      "recordId": "task-example-1",
+      "version": 1,
+      "contentHash": "3d34539b093965f2a3bdaf01fb3dfa2c7a7253eb42a446c31033696883f82b24",
+      "canonicalJson": "{\"summary\":\"Made-up change for the audit-verify worked example\",\"title\":\"Example change\"}"
+    }
+  ],
+  "signatures": []
+}

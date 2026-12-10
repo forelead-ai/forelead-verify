@@ -1,0 +1,16 @@
+{
+  "format": "forelead-signers-v3",
+  "workspaceId": "ws-other",
+  "exportedAt": "2026-10-02T12:00:00Z",
+  "signers": [
+    {
+      "name": "Example Approver",
+      "userId": "user-example-approver",
+      "credentialId": "6578616d706c652d63726564656e7469616c2d31",
+      "publicKey": "a5010203262001215820aa39263f6b5e430228a5f435cd64451c5f66751f8658d3552d900ffe8cfb8a842258205ad0ab182f2c735398e6c025c7d26f80809f015fd118a997fcb76f160590ef9d",
+      "enrolledAt": "2026-10-01T07:00:00Z",
+      "enrolledBy": "invitation",
+      "enrolledByBasis": "recorded"
+    }
+  ]
+}

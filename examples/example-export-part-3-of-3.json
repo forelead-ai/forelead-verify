@@ -1,0 +1,43 @@
+{
+  "format": "forelead-audit-export-v1",
+  "workspaceId": "ws-example",
+  "exportedAt": "2026-10-02T13:02:00Z",
+  "selection": {
+    "from": "2026-10-01T00:00:00Z"
+  },
+  "contiguous": true,
+  "firstSequence": 7,
+  "lastSequence": 9,
+  "chainHead": {
+    "sequence": 9,
+    "hash": "d97201fad5ebd55f30a35c58ca0aae66da9f4d35742f9a147c3a8b36a7653493"
+  },
+  "events": [
+    {
+      "sequence": 7,
+      "occurredAt": "2026-10-02T12:00:00Z",
+      "kind": "signers.exported",
+      "payload": "{\"actorId\":\"user-example-admin\",\"instanceKeys\":0,\"revoked\":0,\"sha256\":\"0d38c340f310dd0abd12e783f8811eed329cf7067c8bda227401727ef856f651\",\"signers\":1}",
+      "prevHash": "cb2b5f36071e346fbdad07eb7a193a51659b35d01600069ff9d4745c1a35204c",
+      "hash": "e466ceab4cd363f0836b3d35a3f2e009bb7595f828fed874c08c76122c622897"
+    },
+    {
+      "sequence": 8,
+      "occurredAt": "2026-10-02T13:00:00Z",
+      "kind": "audit.exported",
+      "payload": "{\"actorId\":\"user-example-admin\",\"chainHeadHash\":\"e466ceab4cd363f0836b3d35a3f2e009bb7595f828fed874c08c76122c622897\",\"chainHeadSequence\":7,\"events\":3,\"firstSequence\":1,\"from\":\"2026-10-01T00:00:00Z\",\"ids\":[],\"lastSequence\":3,\"part\":1,\"parts\":3,\"signatures\":0}",
+      "prevHash": "e466ceab4cd363f0836b3d35a3f2e009bb7595f828fed874c08c76122c622897",
+      "hash": "38b24be3c58042f37f073a7f4a7ff8ef881e7dc2f6b2e481c4494cf9cabde091"
+    },
+    {
+      "sequence": 9,
+      "occurredAt": "2026-10-02T13:01:00Z",
+      "kind": "audit.exported",
+      "payload": "{\"actorId\":\"user-example-admin\",\"chainHeadHash\":\"38b24be3c58042f37f073a7f4a7ff8ef881e7dc2f6b2e481c4494cf9cabde091\",\"chainHeadSequence\":8,\"events\":3,\"firstSequence\":4,\"from\":\"2026-10-01T00:00:00Z\",\"ids\":[],\"lastSequence\":6,\"part\":2,\"parts\":3,\"signatures\":1}",
+      "prevHash": "38b24be3c58042f37f073a7f4a7ff8ef881e7dc2f6b2e481c4494cf9cabde091",
+      "hash": "d97201fad5ebd55f30a35c58ca0aae66da9f4d35742f9a147c3a8b36a7653493"
+    }
+  ],
+  "records": [],
+  "signatures": []
+}

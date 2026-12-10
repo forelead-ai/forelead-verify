@@ -1,0 +1,43 @@
+{
+  "format": "forelead-audit-export-v1",
+  "workspaceId": "ws-example",
+  "exportedAt": "2026-10-02T13:00:00Z",
+  "selection": {
+    "from": "2026-10-01T00:00:00Z"
+  },
+  "contiguous": true,
+  "firstSequence": 1,
+  "lastSequence": 3,
+  "chainHead": {
+    "sequence": 7,
+    "hash": "e466ceab4cd363f0836b3d35a3f2e009bb7595f828fed874c08c76122c622897"
+  },
+  "events": [
+    {
+      "sequence": 1,
+      "occurredAt": "2026-10-01T07:00:00Z",
+      "kind": "passkey.registered",
+      "payload": "{\"credentialId\":\"6578616d706c652d63726564656e7469616c2d31\",\"enrolledBy\":\"invitation\",\"publicKeySha256\":\"c139622aecc9b8ff401b3c58de0d2ea9786f204c23ff3beb9c6bad906edf4da4\",\"userId\":\"user-example-approver\"}",
+      "prevHash": "",
+      "hash": "feb36bcb0212b23de3aa36ea71d35f6ab49d5583e0d251848bd9f5a92f84a212"
+    },
+    {
+      "sequence": 2,
+      "occurredAt": "2026-10-01T08:00:00Z",
+      "kind": "task.created",
+      "payload": "{\"taskId\":\"task-example-1\"}",
+      "prevHash": "feb36bcb0212b23de3aa36ea71d35f6ab49d5583e0d251848bd9f5a92f84a212",
+      "hash": "ed3f65cffc4370039550d3a773e8204c13c99fe5e7b1865fc3d59072bd77b1c8"
+    },
+    {
+      "sequence": 3,
+      "occurredAt": "2026-10-01T09:00:00Z",
+      "kind": "task.transitioned",
+      "payload": "{\"taskId\":\"task-example-1\",\"to\":\"review\"}",
+      "prevHash": "ed3f65cffc4370039550d3a773e8204c13c99fe5e7b1865fc3d59072bd77b1c8",
+      "hash": "a3929a3f3372561d871c811ec0a0bc9104a3e3d4317848282f2d823880e0c2b4"
+    }
+  ],
+  "records": [],
+  "signatures": []
+}

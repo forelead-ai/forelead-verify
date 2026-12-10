@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{SCRIPT_HASHES}} 'wasm-unsafe-eval'; style-src {{STYLE_HASHES}}; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Check an audit export</title>
+<style>
+:root { color-scheme: light; --fg: #1b1b1b; --muted: #555; --line: #c9c9c9; --focus: #0b57d0; --pass: #1d6b2f; --fail: #a4161a; --open: #7a4d00; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--fg); background: #fff; }
+main, footer { max-width: 42rem; margin: 0 auto; padding: 1.5rem 1rem; }
+h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 .75rem; }
+h2 { font-size: 1.25rem; margin: 2rem 0 .5rem; }
+h3 { font-size: 1rem; margin: 1.25rem 0 .25rem; }
+h3::first-letter { text-transform: uppercase; }
+p { margin: 0 0 .75rem; }
+.field, fieldset, .check { margin: 0 0 1.25rem; }
+fieldset { border: 1px solid var(--line); border-radius: 4px; padding: .75rem 1rem 1rem; }
+legend { float: left; width: 100%; font-weight: 600; padding: 0; margin: 0 0 .25rem; }
+legend + * { clear: both; }
+label { display: block; font-weight: 600; margin: .5rem 0 .25rem; }
+.optional { font-weight: normal; color: var(--muted); }
+.help { color: var(--muted); font-size: .95rem; margin: 0 0 .4rem; }
+input[type=text], textarea { width: 100%; font: inherit; padding: .5rem .6rem; border: 1px solid #767676; border-radius: 4px; }
+input[type=file] { font: inherit; max-width: 100%; }
+.drop { border: 2px dashed #767676; border-radius: 4px; padding: .25rem 1rem 1rem; }
+.drop.over { border-color: var(--focus); background: #f2f6fd; }
+.check { display: flex; gap: .6rem; align-items: flex-start; }
+.check input { width: 1.15rem; height: 1.15rem; margin: .2rem 0 0; flex: none; }
+.check label { font-weight: normal; margin: 0; }
+button { font: inherit; font-weight: 600; min-height: 44px; padding: .5rem 1.25rem; border: 1px solid var(--fg); border-radius: 4px; background: var(--fg); color: #fff; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+button.quiet { min-height: 36px; margin-top: .5rem; padding: .25rem .75rem; background: #fff; color: var(--fg); font-weight: normal; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.banner { margin: 0 0 .75rem; padding: .75rem 1rem; border: 2px solid currentColor; border-radius: 4px; overflow-wrap: anywhere; }
+.banner p { margin: 0; font-weight: 600; }
+.banner dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .75rem; margin: .5rem 0 0; color: var(--fg); }
+.banner dl > div { display: contents; }
+.banner dt { font-weight: 600; }
+.banner dd { margin: 0; min-width: 0; }
+.name { display: inline-block; min-width: 2.5em; min-height: 1.4em; max-width: 100%; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; vertical-align: top; line-height: 1.4; padding: 0 .3rem; border: 1px solid #767676; border-radius: 3px; background: #f3f3f3; color: var(--fg); }
+.banner .detail { margin-top: .5rem; font-weight: normal; font-size: .85rem; color: var(--muted); }
+.pass { color: var(--pass); }
+.fail { color: var(--fail); }
+.open { color: var(--open); }
+.note { color: var(--muted); }
+.busy { color: var(--muted); }
+#report ul { list-style: none; margin: 0; padding: 0; }
+#report li { padding: .4rem 0; border-top: 1px solid #e4e4e4; overflow-wrap: anywhere; }
+.status { font-weight: 700; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; overflow-wrap: anywhere; }
+dt { font-weight: 700; }
+dd { margin: 0 0 .5rem; }
+footer { color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }
+details pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; max-height: 30rem; overflow: auto; border: 1px solid var(--line); padding: .5rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>Check an audit export</h1>
+<p>This page checks an audit export: a file in which a Forelead workspace lists the events it recorded and the passkey signatures people gave. It re-computes every hash and signature in this browser and says what it proved and what it could not, and nothing you choose here leaves your computer.</p>
+<p>It checks a change bundle the same way: the file for one merged change, signed by the instance it came from. For that file it also says, in lines marked NOT CHECKED, what no check here covers.</p>
+
+<form id="form">
+<div class="field drop" id="drop">
+<label for="export">Export file</label>
+<p class="help" id="export-help">Drop the file anywhere on this page, or choose it. It is the JSON file a workspace administrator exported: an audit export, or the change bundle of one merged change.</p>
+<input id="export" type="file" accept=".json,application/json" required aria-describedby="export-help">
+<p class="help" id="drop-message" aria-live="polite"></p>
+</div>
+
+<fieldset aria-describedby="site-help">
+<legend>The site the signatures were made on</legend>
+<p class="help" id="site-help">Ask the owner for the address their people sign in at: the relying party ID is its host name and the origin is the full address, for example <code>forelead.example</code> and <code>https://forelead.example</code>.</p>
+<label for="rp-id">Relying party ID</label>
+<input id="rp-id" type="text" required autocomplete="off" autocapitalize="off" spellcheck="false">
+<label for="origin">Origin</label>
+<input id="origin" type="text" required autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url">
+</fieldset>
+
+<div class="field">
+<label for="signers">Signer list <span class="optional">(optional)</span></label>
+<p class="help" id="signers-help">The list of trusted passkeys the owner published; for a change bundle it also names the instance's key. A list the product exported (forelead-signers-v3) also names its workspace and each passkey's dates, and they are checked too. Get it from the owner over a channel you already trust, never with the export.</p>
+<input id="signers" type="file" accept=".json,application/json" aria-describedby="signers-help">
+<div><button id="remove-signers" class="quiet" type="button" hidden>Remove the signer list</button></div>
+</div>
+
+<div class="field">
+<label for="head">End of the trail <span class="optional">(optional)</span></label>
+<p class="help" id="head-help">The last event the owner published, as SEQUENCE:HASH or the hash alone. Or paste the list of heads the owner saved over time, one SEQUENCE:HASH per line, each followed by the date it was noted if they wrote one. One head on its own is read as the end of the trail; with its date after it, it is checked as a saved head. Get it the same way as the signer list. Leave it empty for a change bundle, which holds a pick of events and not a whole trail.</p>
+<textarea id="head" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="head-help"></textarea>
+</div>
+
+<div class="check">
+<input id="strict" type="checkbox">
+<label for="strict">Also fail when anything is left unproved or unanchored (use for a whole-trail export or a change bundle)</label>
+</div>
+
+<button id="run" type="submit" disabled>Check the file</button>
+<p class="help" id="loading">Getting the checker ready…</p>
+</form>
+
+<h2>Result</h2>
+<div id="live" aria-live="polite"><p class="help">Nothing checked yet.</p></div>
+<p id="anchors"></p>
+<p id="note"></p>
+<div id="report"></div>
+
+<h2>What the words mean</h2>
+<dl>
+<dt>PASS</dt><dd>Re-computed from the file and matches, and matches the signer list or end of the trail you gave where the line says so.</dd>
+<dt>FAIL</dt><dd>The file does not match what was recorded, or does not match the signer list or end of the trail you gave.</dd>
+<dt>NOT PROVED</dt><dd>The data needed is missing from the file, or was removed from it, so the check could not be made. Such a line proves nothing.</dd>
+<dt>NOT ANCHORED</dt><dd>Nothing outside the file was there to compare with. The file may agree with itself, but a forger who rewrote the whole file would get the same line.</dd>
+<dt>NOT CHECKED</dt><dd>Something no check on this page covers, said so that a pass is not read as more than it is. It is never a failure, with or without the strict box, and the counts in the result leave it out. A change bundle has these lines, and so does any file checked with a signer list: they say what the list's dates do or do not show, and name a passkey the emergency account enrolled.</dd>
+</dl>
+</main>
+<footer>
+<p>{{BUILT_FROM}} This page makes no network requests: the files you choose are read in this browser and never leave your computer. To see that for yourself, turn your network off before you use it.</p>
+<details>
+<summary>Licences</summary>
+<p>The checker on this page includes the Go runtime and Go's wasm_exec.js, copyright The Go Authors, under a BSD-style licence (the first notice below), and the third-party code listed below under their own licences.</p>
+<pre>{{NOTICES}}</pre>
+</details>
+</footer>
+
+<script type="application/octet-stream" id="checker">{{CHECKER}}</script>
+<script>/*WASM_EXEC*/</script>
+<script id="logic">
+"use strict";
+// No DOM access here: cmd/forelead-verify's tests run this same text under Node.
+// checkView turns the form's values into the checker call, and the checker's
+// answer into what the page shows. A checker is {verify, clip}: auditVerify and
+// auditClip from the WebAssembly, or null when there is none.
+const MAX_LINES = 2000;
+const STOPPED = "The checker has stopped. Reload the page to start it again.";
+const PRIORITY = ["FAIL", "NOT PROVED", "NOT ANCHORED", "NOT CHECKED", "PASS"];
+
+// describe lists what the person gave, always the same four rows in the same
+// order. A row is {label, value, name}: label and value are separate on the
+// screen, and a value with name set is a file name, escaped by the checker's
+// clip and drawn in a box; every other value is the page's own word. Null when
+// the checker is gone.
+function describe(checker, input, first) {
+  try {
+    return [
+      { label: first, value: checker.clip(input.exportName), name: true },
+      input.signersName === null ? { label: "Signer list", value: "none", name: false } : { label: "Signer list", value: checker.clip(input.signersName), name: true },
+      { label: "End of the trail", value: input.head === "" ? "not given" : "given", name: false },
+      { label: "Strict", value: input.strict ? "yes" : "no", name: false },
+    ];
+  } catch (err) {
+    return null;
+  }
+}
+
+// notChecked is everything that is not a result: it never says "Checked".
+function notChecked(headline, rows) {
+  return { kind: "fail", headline, rows: rows || [], anchors: "", note: "", lines: [] };
+}
+
+// A change bundle holds a pick of events, so there is no end of the trail to
+// give for it: what anchors it is the instance key in the signer list.
+function anchorNote(gaveSigners, gaveHead, change) {
+  if (change) return gaveSigners ? "" : "You gave no signer list, so the instance key and the signer keys and names came from the file itself: a forger who made the whole file with their own keys would not be caught.";
+  if (!gaveSigners && !gaveHead) return "You gave no signer list and no end of the trail, so nothing outside the file was there to compare with: a forger who rewrote the whole file would not be caught.";
+  if (!gaveSigners) return "You gave no signer list, so the signer keys and names came from the file itself: a forger who signed it again with their own passkeys would not be caught.";
+  if (!gaveHead) return "You gave no end of the trail, so the file's own end is all there is: a forger who cut events off the end, or rewrote the whole trail, would not be caught.";
+  return "";
+}
+
+// capLines keeps at most MAX_LINES lines, shown in report order: FAIL lines
+// first, then NOT PROVED, NOT ANCHORED, NOT CHECKED and PASS.
+function capLines(lines) {
+  if (lines.length <= MAX_LINES) return { lines, note: "" };
+  const rank = l => { const i = PRIORITY.indexOf(l.status); return i < 0 ? PRIORITY.length : i; };
+  const keep = new Set(lines.map((l, i) => i).sort((a, b) => rank(lines[a]) - rank(lines[b]) || a - b).slice(0, MAX_LINES));
+  const hidden = new Map();
+  for (const [i, l] of lines.entries()) {
+    if (!keep.has(i)) hidden.set(l.status, (hidden.get(l.status) || 0) + 1);
+  }
+  const parts = [...hidden].sort((a, b) => rank({ status: a[0] }) - rank({ status: b[0] })).map(([s, n]) => n + " " + s);
+  return { lines: lines.filter((l, i) => keep.has(i)), note: "Showing " + MAX_LINES + " of " + lines.length + " lines, FAIL first, then NOT PROVED, NOT ANCHORED, NOT CHECKED and PASS. Hidden: " + parts.join(", ") + ". The counts in the result cover all " + lines.length + " lines, shown or not." };
+}
+
+// tooLarge refuses a file over the command line's limits before it is read.
+function tooLarge(checker, input, limits) {
+  for (const [what, name, size, max] of [["export file", input.exportName, input.exportSize, limits.maxExport], ["signer list", input.signersName, input.signersSize, limits.maxSigners]]) {
+    if (name === null || size <= max) continue;
+    const rows = describe(checker, input, "Export file");
+    return notChecked(rows ? "Not checked: the " + what + " is larger than " + max + " bytes." : STOPPED, rows);
+  }
+  return null;
+}
+
+function checkView(checker, input) {
+  const d = describe(checker, input, "Export file");
+  if (!d) return notChecked(STOPPED, null);
+  let res;
+  try {
+    res = checker.verify(input.exportBytes, input.rpId, input.origin, input.signerBytes, input.head, input.strict);
+  } catch (err) {
+    return notChecked(STOPPED, d);
+  }
+  if (!res || typeof res !== "object") return notChecked(STOPPED, d);
+  if (res.error) return notChecked("Not checked: " + res.error, d);
+  if (typeof res.result !== "string") return notChecked(STOPPED, d);
+  const lines = Array.isArray(res.lines) ? res.lines : [];
+  const failed = res.passed !== true || res.fail !== 0 || !Array.isArray(res.lines) || lines.some(l => l.status === "FAIL");
+  const kind = failed ? "fail" : res.notProved === 0 && res.notAnchored === 0 && lines.every(l => l.status === "PASS" || l.status === "NOT CHECKED") ? "pass" : "open";
+  const capped = capLines(lines);
+  return { kind, headline: res.result, rows: [Object.assign({}, d[0], { label: "Checked file" })].concat(d.slice(1)),
+    anchors: anchorNote(input.signersName !== null, input.head !== "", res.changeBundle === true), note: capped.note, lines: capped.lines };
+}
+</script>
+<script id="screen">
+"use strict";
+// The screen. cmd/forelead-verify's tests run this same text under Node against
+// a stand-in document. boot is all the page runs on load: makePage wires the
+// form, startChecker unpacks and starts the WebAssembly.
+const DAMAGED = "This page is damaged: its checker script did not load. Get the file again.";
+const BOXES = "Boxes hold file names, with odd characters escaped and long names cut; the rest are this page's words.";
+
+function boot(doc, win, limits) {
+  const ui = makePage(doc, win, limits);
+  return startChecker(doc.getElementById("checker").textContent).then(ui.ready, ui.failed);
+}
+
+function makePage(doc, win, limits) {
+  const $ = id => doc.getElementById(id);
+  const form = $("form"), exportInput = $("export"), signersInput = $("signers"), removeSigners = $("remove-signers"), button = $("run"), live = $("live");
+  let checker = null, showing = "", generation = 0; // a result is drawn only if nothing changed since its check started
+
+  // A fresh node for every message, so the same words twice are announced twice.
+  // What was checked is a list of label and value elements; a file name is the
+  // only thing in its own box, so nothing in a name can stand where a label is.
+  function banner(kind, headline, rows, detail) {
+    const div = doc.createElement("div");
+    div.className = "banner " + kind;
+    const p = doc.createElement("p");
+    p.textContent = headline;
+    div.append(p);
+    if (rows.length) {
+      const dl = doc.createElement("dl");
+      for (const r of rows) {
+        const row = doc.createElement("div"), dt = doc.createElement("dt"), dd = doc.createElement("dd");
+        dt.textContent = r.label;
+        if (r.name) {
+          const box = doc.createElement("code");
+          box.className = "name";
+          box.textContent = r.value;
+          dd.append(box);
+        } else {
+          dd.textContent = r.value;
+        }
+        row.append(dt, dd);
+        dl.append(row);
+      }
+      div.append(dl);
+      if (rows.some(r => r.name)) {
+        const key = doc.createElement("p");
+        key.className = "detail";
+        key.textContent = BOXES;
+        div.append(key);
+      }
+    }
+    if (detail) {
+      const small = doc.createElement("p");
+      small.className = "detail";
+      small.textContent = detail;
+      div.append(small);
+    }
+    live.replaceChildren(div);
+  }
+
+  // clear removes the result, or drops a check under way, because an input
+  // changed, and says so once. A start-up failure is not a result: it stays.
+  function clear(why) {
+    generation++;
+    $("anchors").textContent = "";
+    $("note").textContent = "";
+    $("report").replaceChildren();
+    $("drop-message").textContent = "";
+    if (!showing) return;
+    const p = doc.createElement("p");
+    p.className = "help";
+    p.textContent = showing === "busy" ? "The check under way was dropped because " + (why || "an input changed") + "." : "The result was cleared because " + (why || "an input changed") + ".";
+    live.replaceChildren(p);
+    showing = "";
+  }
+
+  function draw(view) {
+    banner(view.kind, view.headline, view.rows);
+    $("anchors").textContent = view.anchors;
+    $("note").textContent = view.note;
+    let group = null, list = null;
+    for (const l of view.lines) {
+      if (l.group !== group) {
+        group = l.group;
+        const h = doc.createElement("h3");
+        h.textContent = group;
+        list = doc.createElement("ul");
+        $("report").append(h, list);
+      }
+      const li = doc.createElement("li"), s = doc.createElement("span");
+      // NOT CHECKED is a note on what no check covers, not an open finding.
+      s.className = "status " + (l.status === "PASS" ? "pass" : l.status === "FAIL" ? "fail" : l.status === "NOT CHECKED" ? "note" : "open");
+      s.textContent = l.status;
+      li.append(s, " ", l.text);
+      list.append(li);
+    }
+    showing = "result";
+  }
+
+  // A file dropped anywhere on the page is the export; it must not replace the page.
+  win.addEventListener("dragover", e => e.preventDefault());
+  win.addEventListener("drop", e => {
+    e.preventDefault();
+    $("drop").classList.remove("over");
+    const files = e.dataTransfer ? e.dataTransfer.files : [];
+    if (files.length !== 1) {
+      $("drop-message").textContent = "Drop one file. For an export made in parts, use the command line, which checks all the parts together.";
+      return;
+    }
+    const dt = new win.DataTransfer();
+    dt.items.add(files[0]);
+    exportInput.files = dt.files;
+    clear();
+  });
+  $("drop").addEventListener("dragover", () => $("drop").classList.add("over"));
+  $("drop").addEventListener("dragleave", () => $("drop").classList.remove("over"));
+  // The remove button follows whether a signer list is really chosen, also when
+  // the browser puts the form back (Back, reload) without a change event.
+  const showRemove = () => { removeSigners.hidden = signersInput.files.length === 0; };
+  showRemove();
+  win.addEventListener("pageshow", e => {
+    showRemove();
+    if (e.persisted) clear("the page was shown again");
+  });
+  form.addEventListener("input", () => clear());
+  form.addEventListener("change", () => {
+    showRemove();
+    clear();
+  });
+  removeSigners.addEventListener("click", () => {
+    signersInput.value = "";
+    removeSigners.hidden = true;
+    clear();
+    signersInput.focus();
+  });
+
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    const file = exportInput.files[0], signerFile = signersInput.files[0] || null;
+    if (!checker || !file) return;
+    clear();
+    if (typeof checkView !== "function" || typeof tooLarge !== "function" || typeof notChecked !== "function") {
+      banner("fail", DAMAGED, []);
+      showing = "result";
+      return;
+    }
+    const mine = generation;
+    const input = { exportName: file.name, exportSize: file.size, exportBytes: null,
+      signersName: signerFile ? signerFile.name : null, signersSize: signerFile ? signerFile.size : 0, signerBytes: null,
+      rpId: $("rp-id").value, origin: $("origin").value, head: $("head").value, strict: $("strict").checked };
+    const large = tooLarge(checker, input, limits);
+    if (large) return draw(large);
+    button.disabled = true;
+    banner("busy", "Checking the file…", []);
+    showing = "busy";
+    try {
+      input.exportBytes = new Uint8Array(await file.arrayBuffer());
+      input.signerBytes = signerFile ? new Uint8Array(await signerFile.arrayBuffer()) : null;
+      await new Promise(r => win.requestAnimationFrame(() => win.setTimeout(r, 0))); // let "Checking" paint first
+      if (mine === generation) draw(checkView(checker, input));
+    } catch (err) {
+      if (mine === generation) draw(notChecked("Not checked: the file could not be read.", describe(checker, input)));
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  return {
+    ready(c) {
+      checker = c;
+      button.disabled = false;
+      $("loading").textContent = "";
+    },
+    failed(err) {
+      $("loading").textContent = "";
+      banner("fail", "This page could not start its checker. The file may be incomplete, or this browser may be too old to run WebAssembly: get the file again, or open it in a current browser.", [],
+        "Details: " + (err && err.message ? err.message : String(err)));
+    },
+  };
+}
+
+// startChecker unpacks and runs the WebAssembly. The checker looks the
+// functions up on each call, so a program that has exited reads as stopped.
+async function startChecker(packedText) {
+  if (typeof DecompressionStream !== "function") throw new Error("this browser has no DecompressionStream");
+  const packed = Uint8Array.from(atob(packedText.trim()), c => c.charCodeAt(0));
+  const code = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()
+    .catch(() => { throw new Error("the checker inside this file could not be unpacked"); });
+  const go = new Go();
+  const { instance } = await WebAssembly.instantiate(code, go.importObject);
+  go.run(instance);
+  if (typeof globalThis.auditVerify !== "function" || typeof globalThis.auditClip !== "function") throw new Error("the checker did not register itself");
+  return { verify: (...a) => globalThis.auditVerify(...a), clip: s => globalThis.auditClip(s) };
+}
+</script>
+<script>
+"use strict";
+boot(document, window, { maxExport: {{MAX_EXPORT}}, maxSigners: {{MAX_SIGNERS}} });
+</script>
+</body>
+</html>
