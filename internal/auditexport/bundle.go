@@ -267,12 +267,12 @@ func CheckWith(raw []byte, o Options) Report {
 		checkChange(&r, raw, o)
 		return r
 	}
-	b, err := parse(raw)
+	b, env, err := readExport(raw)
 	if err != nil {
 		r.fail("%v", phrase(err.Error()))
 		return r
 	}
-	checkExport(&r, b, o, nil)
+	checkExport(&r, b, o, nil, env)
 	return r
 }
 
@@ -291,11 +291,23 @@ func validOptions(r *Report, o Options) bool {
 	return err == nil
 }
 
-// checkExport checks an audit export read from one file, or joined from the
-// files of an export made in parts, which are then in parts.
-func checkExport(r *Report, b Bundle, o Options, parts []part) {
+// checkExport checks an audit export read from one file, with env its envelope
+// when signed, or joined from the files of an export made in parts.
+func checkExport(r *Report, b Bundle, o Options, parts []part, env *ChangeEnvelope) {
 	r.proved("a %s file for workspace %s: %d events, %d record versions, %d signatures", Format, b.WorkspaceID, len(b.Events), len(b.Records), len(b.Signatures))
 	o.foreign = !checkWorkspace(r, b.WorkspaceID, o)
+	r.group = "instance signature"
+	signed := env != nil || slices.ContainsFunc(parts, func(p part) bool { return p.env != nil })
+	if !signed || parts == nil {
+		checkSeal(r, "", env, o, false)
+	} else {
+		for _, p := range parts {
+			checkSeal(r, phrase(p.name), p.env, o, true)
+		}
+	}
+	if signed {
+		operatorLine(r)
+	}
 	r.group = "audit trail"
 	checkChain(r, b, o.Head, o.Heads, false)
 	if parts != nil {
@@ -805,9 +817,12 @@ func ExportSigners(raw []byte) (SignerList, error) {
 		}
 		l.Format, l.InstanceKeys, signatures = SignersFormatV2, []InstanceKey{{Role: InstanceRole, Origin: p.Origin, PublicKey: env.InstanceSignature.PublicKey}}, p.Signatures
 	} else {
-		b, err := parse(raw)
+		b, env, err := readExport(raw)
 		if err != nil {
 			return SignerList{}, err
+		}
+		if env != nil && !instanceSigned(*env) {
+			return SignerList{}, errors.New("the export is not what the instance key in it signed, so no list is made from it")
 		}
 		signatures = b.Signatures
 	}

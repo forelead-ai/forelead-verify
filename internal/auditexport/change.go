@@ -310,18 +310,32 @@ func isHash(s string) bool {
 	return err == nil && len(v) == sha256.Size && s == strings.ToLower(s)
 }
 
-// signedMessage is what the instance key signs: the domain label, then the
-// SHA-256 of the payload text. It is 58 bytes whatever the bundle's size, so a
-// key service can sign it later without seeing the bundle.
-func signedMessage(payload string) []byte {
+var signDomains = map[string]string{ChangeFormat: changeSignDomain, SignedFormat: exportSignDomain}
+
+// signedMessage is what the instance key signs: the format's domain label, then
+// the SHA-256 of the payload text, whatever the file's size, so a key service
+// can sign it later without seeing the file. nil for a format never signed.
+func signedMessage(format, payload string) []byte {
+	domain, ok := signDomains[format]
+	if !ok {
+		return nil
+	}
 	sum := sha256.Sum256([]byte(payload))
-	return append([]byte(changeSignDomain), sum[:]...)
+	return append([]byte(domain), sum[:]...)
 }
 
 // SignChange puts payload in an envelope signed by key, which must be an
 // Ed25519 key. The signature is checked before it is returned, so a signer
 // that answers with something else never produces a file.
 func SignChange(payload string, key crypto.Signer) (ChangeEnvelope, error) {
+	return sign(ChangeFormat, payload, key)
+}
+
+func SignExport(payload string, key crypto.Signer) (ChangeEnvelope, error) {
+	return sign(SignedFormat, payload, key)
+}
+
+func sign(format, payload string, key crypto.Signer) (ChangeEnvelope, error) {
 	if key == nil {
 		return ChangeEnvelope{}, errors.New("no instance key")
 	}
@@ -329,11 +343,11 @@ func SignChange(payload string, key crypto.Signer) (ChangeEnvelope, error) {
 	if !ok || len(public) != ed25519.PublicKeySize {
 		return ChangeEnvelope{}, errors.New("the instance key is not an Ed25519 key")
 	}
-	sig, err := key.Sign(rand.Reader, signedMessage(payload), crypto.Hash(0))
+	sig, err := key.Sign(rand.Reader, signedMessage(format, payload), crypto.Hash(0))
 	if err != nil {
 		return ChangeEnvelope{}, err
 	}
-	env := ChangeEnvelope{Format: ChangeFormat, Payload: payload,
+	env := ChangeEnvelope{Format: format, Payload: payload,
 		InstanceSignature: InstanceSignature{Algorithm: "ed25519", PublicKey: hex.EncodeToString(public), Signature: hex.EncodeToString(sig)}}
 	if !instanceSigned(env) {
 		return ChangeEnvelope{}, errors.New("the instance key's signature does not verify")
@@ -347,34 +361,40 @@ func instanceSigned(env ChangeEnvelope) bool {
 	s := env.InstanceSignature
 	public, err := hex.DecodeString(s.PublicKey)
 	sig, err2 := hex.DecodeString(s.Signature)
-	return s.Algorithm == "ed25519" && err == nil && err2 == nil && len(public) == ed25519.PublicKeySize && len(sig) == ed25519.SignatureSize &&
-		s.PublicKey == strings.ToLower(s.PublicKey) && ed25519.Verify(public, signedMessage(env.Payload), sig)
+	message := signedMessage(env.Format, env.Payload)
+	return message != nil && s.Algorithm == "ed25519" && err == nil && err2 == nil && len(public) == ed25519.PublicKeySize && len(sig) == ed25519.SignatureSize &&
+		s.PublicKey == strings.ToLower(s.PublicKey) && ed25519.Verify(public, message, sig)
 }
 
-// isChange reports a file that calls itself a change bundle. It reads only as
-// far as the first "format" key, so a bundle that is damaged further on, or
-// has something after its end, is still refused as a bundle and is not read as
-// an audit export.
-func isChange(raw []byte) bool {
+// isChange reports a file that calls itself a change bundle.
+func isChange(raw []byte) bool { return formatOf(raw) == ChangeFormat }
+
+// formatOf is a file's first top-level "format" value, or "". It reads only
+// that far, so a file damaged further on, or with something after its end, is
+// still refused as the kind it names and is not read as another.
+func formatOf(raw []byte) string {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if t, err := d.Token(); err != nil || t != json.Delim('{') {
-		return false
+		return ""
 	}
 	for d.More() {
 		key, err := d.Token()
 		if err != nil {
-			return false
+			return ""
 		}
 		if key == "format" {
 			var format string
-			return d.Decode(&format) == nil && format == ChangeFormat
+			if d.Decode(&format) != nil {
+				return ""
+			}
+			return format
 		}
 		var skipped json.RawMessage
 		if d.Decode(&skipped) != nil {
-			return false
+			return ""
 		}
 	}
-	return false
+	return ""
 }
 
 // changeKeys are the field names of the envelope and of everything in the payload.

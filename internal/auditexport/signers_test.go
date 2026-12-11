@@ -635,3 +635,27 @@ func TestChangeBundleHeldToTheListsWorkspace(t *testing.T) {
 		t.Fatalf("a list older than the signatures: %v / %v / %v", r.Failures, r.Proved, r.NotProved)
 	}
 }
+
+func TestARemovalRevokesLikeARecovery(t *testing.T) {
+	removed := func(t *testing.T, b *Bundle, l SignerList) {
+		ev := eventsOf(b.Events)
+		ev[2] = trailEvent{day: 5, kind: PersonRemovedKind, payload: payload(t, map[string]any{"userId": "u1", "removedBy": "u2",
+			"revokedCredentialIds": []string{l.Signers[0].CredentialID}, "endedSessionIds": []string{}, "waiting": []any{}})}
+		b.Events = chain(t, ev)
+	}
+	b, l := datedFixture(t, EnrolledByInvitation, BasisRecorded)
+	removed(t, &b, l)
+	exported(t, &b, l, 10)
+	out := verifyDated(t, b, l)
+	if got := linesOf(out); out.Code != 0 || out.Fail+out.NotProved+out.NotAnchored != 0 || !strings.Contains(got, "revoked at 2026-10-05T00:00:00Z (event 3)") {
+		t.Fatalf("signed before the removal: exit %d:\n%s", out.Code, got)
+	}
+	b, l = datedFixture(t, EnrolledByInvitation, BasisRecorded)
+	removed(t, &b, l)
+	signAt(t, &b, "2026-10-06T00:00:00Z")
+	l.Signers[0].RevokedAt, l.ExportedAt = "", stamp(at(4))
+	out = verifyDated(t, b, l)
+	if got := linesOf(out); out.Code != 1 || !strings.Contains(got, "at or after Ada's passkey was revoked at 2026-10-05T00:00:00Z (event 3 of this file)") {
+		t.Fatalf("signed after the removal: exit %d:\n%s", out.Code, got)
+	}
+}

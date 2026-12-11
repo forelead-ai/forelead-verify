@@ -3,10 +3,10 @@
 // access. It re-computes the audit hash chain, the record content hashes, and
 // every signature's passkey assertion, compares them with a signer list and a
 // chain head the owner published (or the heads they saved over time), and says
-// what it proved and what it could not. For a change bundle it also checks the
-// instance's signature over the bundle against the instance key in the signer
-// list, and that the bundle's own account of the change agrees with its
-// records and events; its NOT CHECKED lines say what no check covers.
+// what it proved and what it could not. For a change bundle or a signed export
+// it also checks the instance's signature against the instance key in the
+// signer list, and for a change bundle that its account of the change agrees
+// with its records and events; its NOT CHECKED lines say what no check covers.
 //
 // Several export files are the parts of one audit export made in parts: they
 // are checked together, as the one export they make.

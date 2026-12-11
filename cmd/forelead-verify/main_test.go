@@ -179,6 +179,9 @@ func examples(t *testing.T) map[string][]byte {
 	for name, data := range partsExamples(t) {
 		files[name] = data
 	}
+	for name, data := range signedExamples(t) {
+		files[name] = data
+	}
 	return files
 }
 
@@ -350,7 +353,7 @@ func TestPaddedValueCannotFakeALine(t *testing.T) {
 	if code != 1 || !strings.Contains(out, `the export calls the signer "x PASS forged linezzz`) || !strings.Contains(out, "…(cut)") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	onlyReportLines(t, out, "PASS", "FAIL", "NOT PROVED", "NOT ANCHORED") // an export never prints NOT CHECKED
+	onlyReportLines(t, out, "PASS", "FAIL", "NOT PROVED", "NOT ANCHORED", "NOT CHECKED")
 }
 
 // onlyReportLines fails when a line of the output is not a group heading, the

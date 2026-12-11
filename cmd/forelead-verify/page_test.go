@@ -44,10 +44,10 @@ func TestVerifyOutcome(t *testing.T) {
 	}
 
 	// Without anchors the clean example leaves two lines unanchored: fine
-	// unless strict.
+	// unless strict. It is unsigned, which a NOT CHECKED line says.
 	plain := auditexport.Input{RPID: exampleRP, Origin: exampleOrigin}
 	if out, err := auditexport.Verify(files["example-export.json"], plain); err != nil || out.Code != 0 || out.NotAnchored != 2 || out.Fail != 0 ||
-		out.Verdict != "nothing failed; read the NOT PROVED and NOT ANCHORED lines for what this does not show" {
+		out.Verdict != "nothing failed; read the NOT PROVED and NOT ANCHORED lines for what this does not show; the NOT CHECKED lines say what no check here covers" {
 		t.Fatalf("unanchored: %v %+v", err, out)
 	}
 	plain.Strict = true
@@ -377,6 +377,13 @@ func TestPageAgreesWithCommandLine(t *testing.T) {
 		pageCall{Export: changeBundle, Signers: signers, RPID: exampleRP, Origin: exampleOrigin},
 		pageCall{Export: changeBundle, Signers: signersV2, RPID: exampleRP, Origin: exampleOrigin, Head: string(head)},
 		pageCall{Export: filepath.Join(dir, "broken-change-other-commit-merged.json"), Signers: signersV2, RPID: exampleRP, Origin: exampleOrigin, Strict: true})
+	signedExport := filepath.Join(dir, "example-signed-export.json")
+	calls = append(calls,
+		pageCall{Export: signedExport, Signers: signersV2, RPID: exampleRP, Origin: exampleOrigin, Head: string(head), Strict: true},
+		pageCall{Export: signedExport, RPID: exampleRP, Origin: exampleOrigin, Head: string(head)},
+		pageCall{Export: signedExport, Signers: signers, RPID: exampleRP, Origin: exampleOrigin, Head: string(head)},
+		pageCall{Export: filepath.Join(dir, "broken-signed-export-changed.json"), Signers: signersV2, RPID: exampleRP, Origin: exampleOrigin, Head: string(head), Strict: true},
+		pageCall{Export: filepath.Join(dir, "broken-signed-export-no-signature.json"), Signers: signersV2, RPID: exampleRP, Origin: exampleOrigin, Head: string(head), Strict: true})
 	real := len(calls)
 
 	line := func(status string, i int) map[string]any {
@@ -644,19 +651,19 @@ func TestPageAgreesWithCommandLine(t *testing.T) {
 		check("beforeReady", s["beforeReady"].Button && s["beforeReady"].Loading != "")
 		check("ready", !s["ready"].Button && s["ready"].Loading == "" && strings.Contains(s["ready"].Live, "Nothing checked yet."))
 		check("pass", s["pass"].LiveClass == "banner pass" && strings.HasPrefix(s["pass"].Live, "RESULT: 8 PASS") &&
-			s["pass"].Lines == 9 && s["pass"].Anchors == "" && !s["pass"].Button)
+			s["pass"].Lines == 10 && s["pass"].Anchors == "" && !s["pass"].Button)
 		check("afterInput", s["afterInput"].Live == clearedText && s["afterInput"].Lines == 0 && s["afterInput"].LiveWrites == s["pass"].LiveWrites+1)
 		check("afterInputAgain", s["afterInputAgain"].Live == clearedText && s["afterInputAgain"].LiveWrites == s["afterInput"].LiveWrites)
-		check("fail", s["fail"].LiveClass == "banner fail" && strings.HasPrefix(s["fail"].Live, "RESULT: 7 PASS, 1 FAIL") && s["fail"].Lines == 9)
+		check("fail", s["fail"].LiveClass == "banner fail" && strings.HasPrefix(s["fail"].Live, "RESULT: 7 PASS, 1 FAIL") && s["fail"].Lines == 10)
 		check("afterChange", s["afterChange"].Live == clearedText && s["afterChange"].Lines == 0)
-		check("open", s["open"].LiveClass == "banner open" && s["open"].Anchors == noAnchors && s["open"].Lines == 9)
+		check("open", s["open"].LiveClass == "banner open" && s["open"].Anchors == noAnchors && s["open"].Lines == 10)
 		classes := map[string]bool{}
 		for _, k := range []string{"pass", "fail", "open"} {
 			for _, c := range s[k].Classes {
 				classes[c] = true
 			}
 		}
-		// The example's v1 list adds a NOT CHECKED line (no dates), drawn as a note.
+		// The example is unsigned and its list is a v1 list: each adds a NOT CHECKED line, drawn as a note.
 		if fmt.Sprint(classes) != fmt.Sprint(map[string]bool{"FAIL=status fail": true, "NOT ANCHORED=status open": true, "NOT CHECKED=status note": true, "PASS=status pass": true}) {
 			t.Errorf("line status classes: %v", classes)
 		}
@@ -667,7 +674,7 @@ func TestPageAgreesWithCommandLine(t *testing.T) {
 		check("notProved", s["notProved"].LiveClass == "banner open" && strings.HasPrefix(s["notProved"].Live, "RESULT: stand-in") &&
 			slices.Contains(s["notProved"].Classes, "NOT PROVED=status open") && slices.Contains(s["notProved"].Classes, "PASS=status pass") && len(s["notProved"].Classes) == 2)
 		check("dropTwo", s["dropTwo"].Prevented && s["dropTwo"].DropMessage == "Drop one file. For an export made in parts, use the command line, which checks all the parts together." && s["dropTwo"].ExportFile == "example-export.json" &&
-			s["dropTwo"].LiveClass == "banner open" && s["dropTwo"].Lines == 9)
+			s["dropTwo"].LiveClass == "banner open" && s["dropTwo"].Lines == 10)
 		check("dropOne", s["dropOne"].Prevented && s["dropOne"].DropMessage == "" && s["dropOne"].ExportFile == "dropped.json" && s["dropOne"].Live == clearedText && s["dropOne"].Lines == 0)
 		check("dragover", s["dragover"].Prevented)
 		check("signersChosen", !s["signersChosen"].RemoveHidden && s["signersChosen"].SignerFiles == 1)

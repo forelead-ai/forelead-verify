@@ -38,6 +38,7 @@ const (
 	PasskeyRegisteredKind = "passkey.registered"
 	PasskeyRecoveryKind   = "passkey.recovery"
 	PasskeyBackfilledKind = "passkey.enrollment.backfilled"
+	PersonRemovedKind     = "local_user.removed"
 	// SignersExportedKind records each signer list the product exports, with
 	// the SHA-256 of the file as sent (sha256).
 	SignersExportedKind = "signers.exported"
@@ -197,7 +198,7 @@ func readTrail(b Bundle) *trail {
 		if err == nil && at.After(t.last) {
 			t.last = at
 		}
-		if x.Kind != PasskeyRegisteredKind && x.Kind != PasskeyBackfilledKind && x.Kind != PasskeyRecoveryKind && x.Kind != SignersExportedKind {
+		if x.Kind != PasskeyRegisteredKind && x.Kind != PasskeyBackfilledKind && x.Kind != PasskeyRecoveryKind && x.Kind != PersonRemovedKind && x.Kind != SignersExportedKind {
 			continue
 		}
 		e := &enrolment{seq: x.Sequence, at: at}

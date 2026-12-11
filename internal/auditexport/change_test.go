@@ -1028,8 +1028,14 @@ func TestSignChangeRefusesWhatIsNotAnEd25519Key(t *testing.T) {
 		t.Fatal("no key signed a bundle")
 	}
 	// The signed message is the label and the hash, nothing else.
-	if m := signedMessage("{}"); len(m) != 58 || !strings.HasPrefix(string(m), "forelead.change-bundle/v1\x00") {
+	if m := signedMessage(ChangeFormat, "{}"); len(m) != 58 || !strings.HasPrefix(string(m), "forelead.change-bundle/v1\x00") {
 		t.Fatalf("signed message is %d bytes: %q", len(m), m)
+	}
+	if m := signedMessage(SignedFormat, "{}"); len(m) != 57 || !strings.HasPrefix(string(m), "forelead.audit-export/v1\x00") {
+		t.Fatalf("signed message of an export is %d bytes: %q", len(m), m)
+	}
+	if m := signedMessage(Format, "{}"); m != nil {
+		t.Fatalf("an unsigned format has a signed message: %q", m)
 	}
 }
 

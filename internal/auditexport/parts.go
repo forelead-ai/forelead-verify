@@ -61,7 +61,7 @@ func VerifyParts(parts []Part, in Input) (Outcome, error) {
 	r := Report{group: "signer list"}
 	if validOptions(&r, o) {
 		r.group = "file format"
-		checkExport(&r, b, o, list)
+		checkExport(&r, b, o, list, nil)
 	}
 	out := decide(r.Lines, in.Strict, false)
 	out.Joined = fmt.Sprintf("%d files checked as one export of events %d to %d", len(parts), b.FirstSequence, b.LastSequence)
@@ -74,6 +74,7 @@ func VerifyParts(parts []Part, in Input) (Outcome, error) {
 type part struct {
 	name        string
 	b           Bundle
+	env         *ChangeEnvelope
 	first, last uint64
 }
 
@@ -95,23 +96,37 @@ func (c *eventCount) UnmarshalJSON(raw []byte) error {
 func join(files []Part) (Bundle, []part, error) {
 	// Counted before any file is parsed: elements of no size cost no memory.
 	events := 0
-	for _, f := range files {
-		var n struct {
-			Events eventCount `json:"events"`
-		}
-		_ = json.Unmarshal(f.Raw, &n) // a file that does not parse is refused below
-		if events += int(n.Events); events > MaxJoinedEvents {
-			return Bundle{}, nil, fmt.Errorf("the files hold more than %d events together", MaxJoinedEvents)
-		}
-	}
 	list := make([]part, 0, len(files))
-	for _, f := range files {
+	texts := make([][]byte, len(files))
+	for i, f := range files {
 		p := part{name: Printable(f.Name)}
 		if isChange(f.Raw) {
 			return Bundle{}, nil, fmt.Errorf("%s is a change bundle: a change bundle is checked on its own, never together with other files", p.name)
 		}
+		texts[i] = f.Raw
+		if formatOf(f.Raw) == SignedFormat {
+			env, text, err := parseSigned(f.Raw)
+			if err != nil {
+				return Bundle{}, nil, fmt.Errorf("%s: %w", p.name, err)
+			}
+			p.env, texts[i] = &env, text
+		}
+		var n struct {
+			Events eventCount `json:"events"`
+		}
+		_ = json.Unmarshal(texts[i], &n) // a file that does not parse is refused below
+		if events += int(n.Events); events > MaxJoinedEvents {
+			return Bundle{}, nil, fmt.Errorf("the files hold more than %d events together", MaxJoinedEvents)
+		}
+		list = append(list, p)
+	}
+	for i := range list {
+		p := &list[i]
 		var err error
-		if p.b, err = parse(f.Raw); err != nil {
+		if p.b, err = parse(texts[i]); err != nil {
+			if p.env != nil {
+				err = fmt.Errorf("the signed content of the export cannot be read: %w", err)
+			}
 			return Bundle{}, nil, fmt.Errorf("%s: %w", p.name, err)
 		}
 		p.first, p.last = p.b.FirstSequence, p.b.LastSequence
@@ -126,7 +141,6 @@ func join(files []Part) (Bundle, []part, error) {
 		case p.first == 0 || p.last < p.first:
 			return Bundle{}, nil, fmt.Errorf("%s says it covers events %d to %d, which is no span of events, so it cannot be put in order with the others: check it on its own", p.name, p.b.FirstSequence, p.b.LastSequence)
 		}
-		list = append(list, p)
 	}
 	first := list[0]
 	for _, p := range list[1:] {

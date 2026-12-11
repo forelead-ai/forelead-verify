@@ -39,6 +39,8 @@ func TestResultFitsOnePage(t *testing.T) {
 			}
 		case strings.Contains(name, "change"):
 			with = append(with, []string{"-signers", path("example-signers-v2.json"), "-strict"})
+		case strings.Contains(name, "signed-export"):
+			with = append(with, []string{"-signers", path("example-signers-v2.json"), "-head", head, "-strict"})
 		case strings.HasPrefix(name, "example-export") || strings.HasPrefix(name, "broken-"):
 			with = append(with, []string{"-signers", path("example-signers.json"), "-head", head, "-strict"})
 		default:
