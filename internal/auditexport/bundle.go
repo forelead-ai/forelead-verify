@@ -328,6 +328,9 @@ func parse(raw []byte) (Bundle, error) {
 	if err := json.Unmarshal(raw, &b); err != nil {
 		return b, fmt.Errorf("the file is not a valid audit export: %s", Clip(err.Error()))
 	}
+	if err := newerFormat(raw); err != nil {
+		return b, err
+	}
 	if b.Format != Format {
 		return b, fmt.Errorf("unknown export format %q (this checker reads %s)", Clip(b.Format), Format)
 	}

@@ -15,7 +15,7 @@ const (
 func parseSigned(raw []byte) (ChangeEnvelope, []byte, error) {
 	var env ChangeEnvelope
 	if err := strictJSON(raw, &env); err != nil {
-		return env, nil, fmt.Errorf("the file is not a valid signed audit export: %s", Clip(err.Error()))
+		return env, nil, fmt.Errorf("the file is not a valid signed audit export: %s", unread(err))
 	}
 	return env, []byte(env.Payload), nil
 }

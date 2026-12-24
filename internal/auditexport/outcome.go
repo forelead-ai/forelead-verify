@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -77,7 +78,13 @@ func Verify(raw []byte, in Input) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
-	return decide(CheckWith(raw, o).Lines, in.Strict, change), nil
+	out := decide(CheckWith(raw, o).Lines, in.Strict, change)
+	if out.Pass == 0 {
+		if err := newerFormat(raw); err != nil {
+			return Outcome{}, err
+		}
+	}
+	return out, nil
 }
 
 // limits refuses a check without its relying party and origin, and inputs
@@ -140,11 +147,12 @@ func options(in Input, change bool) (Options, error) {
 // decide counts the lines and gives the verdict and the exit code.
 func decide(lines []Line, strict, change bool) Outcome {
 	out := Outcome{Lines: lines, ChangeBundle: change}
-	unchecked := false
+	unchecked, overruled := false, false
 	for _, l := range out.Lines {
 		switch l.Status {
 		case "PASS":
 			out.Pass++
+			overruled = overruled || strings.HasPrefix(l.Text, "overrule: ")
 		case "FAIL":
 			out.Fail++
 		case "NOT PROVED":
@@ -167,6 +175,9 @@ func decide(lines []Line, strict, change bool) Outcome {
 		out.Verdict, out.Code = "FAILED under -strict: some checks are not proved or not anchored", 1
 	case open > 0:
 		out.Verdict = "nothing failed; read the NOT PROVED and NOT ANCHORED lines for what this does not show"
+	}
+	if overruled && out.Code == 0 {
+		out.Verdict += "; Forelead's review did NOT pass this change, and a person overruled it"
 	}
 	if unchecked && out.Code == 0 {
 		out.Verdict += "; the NOT CHECKED lines say what no check here covers"

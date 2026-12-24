@@ -13,7 +13,9 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // A change bundle is the record of one merged task,
@@ -22,7 +24,13 @@ import (
 // everything the checker reads is inside the signed bytes and re-indenting the
 // file cannot break the signature.
 const (
-	ChangeFormat = "forelead-change-bundle-v1"
+	ChangeFormat   = "forelead-change-bundle-v1"
+	ChangeFormatV2 = "forelead-change-bundle-v2"
+
+	BasisStatement   = "statement"
+	BasisCoordinator = "coordinator"
+	BasisNone        = "none"
+	OffrunnerSource  = "offrunner"
 	// InstanceRole is the only role an instance key has in a signer list.
 	InstanceRole = "instance"
 
@@ -115,6 +123,7 @@ type ChangePayload struct {
 	Signatures        []Signature   `json:"signatures"`
 	GateResults       *GateResults  `json:"gateResults"`
 	RunManifests      []RunManifest `json:"runManifests"`
+	ReviewReport      *ReviewReport `json:"reviewReport,omitempty"`
 }
 
 // Change names the parts of the payload that make up the change.
@@ -128,18 +137,77 @@ type Change struct {
 	// Links are the record ids of the task refresh links that lead from the
 	// checked version back to the version the approval signs, or further back
 	// to the version whose acceptance result is carried; newest first.
-	Links     []string      `json:"links"`
-	Boards    []ChangeBoard `json:"boards"`
-	Decisions string        `json:"decisions"`
+	Links       []string      `json:"links"`
+	Boards      []ChangeBoard `json:"boards"`
+	StartedFrom *ChangeBoard  `json:"startedFrom,omitempty"`
+	Decisions   string        `json:"decisions"`
 	// Statements are audit sequence numbers; 0 means not recorded.
 	Statements    ChangeStatements `json:"statements"`
 	ReviewVerdict ChangeVerdict    `json:"reviewVerdict"`
+	ReviewBasis   *ReviewBasis     `json:"reviewBasis,omitempty"`
+}
+
+type ReviewBasis struct {
+	Source                string `json:"source"`
+	Kind                  string `json:"kind"`
+	StatementSequence     uint64 `json:"statementSequence,omitempty"`
+	CheckpointRequestHash string `json:"checkpointRequestHash"`
+	CoordinatorCommentID  int64  `json:"coordinatorCommentId,omitempty"`
+	TakeoverBy            string `json:"takeoverBy,omitempty"`
+	RecordID              string `json:"recordId,omitempty"`
+}
+
+func (b ReviewBasis) Event() string {
+	switch b.Kind {
+	case BasisPerson, BasisOverrule:
+		return b.Kind + ":" + b.RecordID
+	case BasisStatement:
+		return BasisStatement + ":" + strconv.FormatUint(b.StatementSequence, 10)
+	case BasisCoordinator:
+		return BasisCoordinator + ":" + strconv.FormatInt(b.CoordinatorCommentID, 10)
+	}
+	return b.Kind
+}
+
+func ParseReviewBasis(source, basis, requestHash, takeoverBy string) ReviewBasis {
+	out := ReviewBasis{Source: source, Kind: BasisNone, CheckpointRequestHash: requestHash, TakeoverBy: takeoverBy}
+	kind, n, _ := strings.Cut(basis, ":")
+	switch kind {
+	case BasisPerson, BasisOverrule:
+		if n != "" {
+			out.Kind, out.RecordID = kind, n
+		}
+	case BasisStatement:
+		if seq, err := strconv.ParseUint(n, 10, 64); err == nil && seq > 0 {
+			out.Kind, out.StatementSequence = kind, seq
+		}
+	case BasisCoordinator:
+		if id, err := strconv.ParseInt(n, 10, 64); err == nil && id > 0 {
+			out.Kind, out.CoordinatorCommentID = kind, id
+		}
+	}
+	return out
+}
+
+func CountsForEnforced(payload string, version int, taskHash, requestHash string) bool {
+	var p struct {
+		Verdict               string `json:"verdict"`
+		Source                string `json:"source"`
+		Version               int    `json:"version"`
+		TaskHash              string `json:"taskHash"`
+		CheckpointRequestHash string `json:"checkpointRequestHash"`
+	}
+	if json.Unmarshal([]byte(payload), &p) != nil {
+		return false
+	}
+	return p.Verdict == "blocking" || p.Source == OffrunnerSource && p.Version == version && p.TaskHash == taskHash && requestHash != "" && p.CheckpointRequestHash == requestHash
 }
 
 type CheckedVersion struct {
-	Version  int    `json:"version"`
-	TaskHash string `json:"taskHash"`
-	Commit   string `json:"commit"`
+	Version               int    `json:"version"`
+	TaskHash              string `json:"taskHash"`
+	Commit                string `json:"commit"`
+	CheckpointRequestHash string `json:"checkpointRequestHash,omitempty"`
 }
 
 type MergedCommit struct {
@@ -305,12 +373,166 @@ func Sources(content []byte) (list []Source, recorded bool, err error) {
 	return list, true, nil
 }
 
+type Confirmation struct {
+	Source       string `json:"source"`
+	ReaderTaskID string `json:"readerTaskId"`
+	IssueSHA256  string `json:"issueSHA256"`
+	Board        struct {
+		RecordID       string `json:"recordId"`
+		Version        int    `json:"version"`
+		Hash           string `json:"hash"`
+		AnswerRecordID string `json:"answerRecordId"`
+		AnswerHash     string `json:"answerHash"`
+		SignerID       string `json:"signerId"`
+	} `json:"board"`
+}
+
+func StartedFrom(task []byte) (*Confirmation, error) {
+	var content struct {
+		Contract json.RawMessage `json:"contract"`
+	}
+	var contract struct {
+		Intake json.RawMessage `json:"intake"`
+	}
+	if json.Unmarshal(task, &content) != nil || json.Unmarshal(content.Contract, &contract) != nil || len(contract.Intake) == 0 {
+		return nil, nil
+	}
+	var c Confirmation
+	if err := json.Unmarshal(contract.Intake, &c); err != nil {
+		return nil, err
+	}
+	if c.Source == "unconfirmed" {
+		return nil, nil
+	}
+	if b := c.Board; c.Source != "confirmed" || c.ReaderTaskID == "" || !isHash(c.IssueSHA256) || b.RecordID == "" || b.Version < 1 || !isHash(b.Hash) || b.AnswerRecordID == "" || !isHash(b.AnswerHash) || b.SignerID == "" {
+		return nil, errors.New("invalid confirmation")
+	}
+	return &c, nil
+}
+
+func (k *changeCheck) startedFrom(from Confirmation, listed ChangeBoard) bool {
+	named, version := from.Board, k.c.Checked.Version
+	board, haveBoard := k.record(named.RecordID, named.Version)
+	answer, haveAnswer := k.latest(named.AnswerRecordID)
+	if listed.RecordID != named.RecordID || !slices.Contains(listed.Answers, named.AnswerRecordID) || !haveBoard || board.ContentHash != named.Hash || !haveAnswer || answer.ContentHash != named.AnswerHash {
+		k.r.fail("task version %d names answer %s on decision board %s version %d as the confirmation it started from, and the bundle does not list that board with that answer or does not hold them with the content hashes the task names", version, named.AnswerRecordID, named.RecordID, named.Version)
+		return false
+	}
+	var task struct {
+		Contract struct {
+			Inputs struct {
+				Issue struct {
+					Title string `json:"title"`
+					Body  string `json:"body"`
+				} `json:"issue"`
+			} `json:"inputs"`
+		} `json:"contract"`
+	}
+	checked, _ := k.record(k.c.TaskID, version)
+	_ = json.Unmarshal([]byte(checked.Canonical), &task)
+	if issue := task.Contract.Inputs.Issue; IssueSHA256(issue.Title, issue.Body) != from.IssueSHA256 {
+		k.r.fail("task version %d holds another issue text than the one it says was confirmed (SHA-256 %s)", version, from.IssueSHA256)
+		return false
+	}
+	var asked struct {
+		Answerers []string `json:"answerers"`
+		ExpiresAt string   `json:"expiresAt"`
+		Decisions []struct {
+			ID string `json:"id"`
+		} `json:"decisions"`
+	}
+	_ = json.Unmarshal([]byte(board.Canonical), &asked)
+	if len(asked.Decisions) != 1 || asked.Decisions[0].ID != "intake-confirm" || !strings.Contains(board.Canonical, from.IssueSHA256) {
+		k.r.fail("decision board %s version %d does not ask to confirm the issue text task version %d names (SHA-256 %s)", named.RecordID, named.Version, version, from.IssueSHA256)
+		return false
+	}
+	if !acceptsIntake(answer, named.Version, named.Hash) {
+		k.r.fail("answer %s does not plainly accept decision board %s version %d, which task version %d says it started from", named.AnswerRecordID, named.RecordID, named.Version, version)
+		return false
+	}
+	i := slices.IndexFunc(k.sigs, func(s Signature) bool {
+		return s.RecordID == answer.RecordID && s.Version == answer.Version && s.Meaning == "decision:answered" && s.SignerID == named.SignerID && k.verified[s.SignatureID]
+	})
+	if i < 0 {
+		if _, signed := k.signed(answer.RecordID, answer.Version, "decision:answered"); signed {
+			k.r.fail("task version %d names signer %s for the confirmation it started from, and answer %s is signed by someone else", version, named.SignerID, named.AnswerRecordID)
+			return false
+		}
+		return true
+	}
+	sequence, at := k.signedAt(k.sigs[i])
+	expires, err := eventTime(asked.ExpiresAt)
+	if err != nil || at.IsZero() || !at.Before(expires) || !slices.Contains(asked.Answerers, named.SignerID) {
+		k.r.fail("the confirmation task version %d started from does not count: decision board %s does not ask signer %s, or they signed at %s, not before it expired at %q", version, named.RecordID, named.SignerID, stamp(at), Clip(asked.ExpiresAt))
+		return false
+	}
+	first := slices.IndexFunc(k.ordered, func(e event) bool { return versionEvents[e.Kind] == "taskId" && e.str("taskId") == k.c.TaskID })
+	if first >= 0 && k.ordered[first].Sequence < sequence {
+		k.r.fail("the work started before it was confirmed: event %d records a version of task %s, and signer %s signed the confirmation only in event %d", k.ordered[first].Sequence, k.c.TaskID, named.SignerID, sequence)
+		return false
+	}
+	for _, s := range k.sigs {
+		other, have := k.latest(s.RecordID)
+		_, signed := k.signedAt(s)
+		if s.RecordID != answer.RecordID && slices.Contains(listed.Answers, s.RecordID) && have && s.Version == other.Version && s.Meaning == "decision:answered" && k.verified[s.SignatureID] &&
+			slices.Contains(asked.Answerers, s.SignerID) && answersBoard(other, named.Version, named.Hash) && !at.Before(signed) {
+			k.r.fail("task version %d names answer %s as the confirmation it started from, and answer %s to the same board was signed no later, so the named one is not the answer that counts", version, answer.RecordID, other.RecordID)
+			return false
+		}
+	}
+	k.r.proved("the summary of the card was confirmed: task version %d names decision board %s, and signer %s accepted it with signature %s; the task holds the issue text the board names by SHA-256 %s", version, named.RecordID, named.SignerID, k.sigs[i].SignatureID, from.IssueSHA256)
+	k.r.unchecked("what the confirmed summary says: the checks and the Scope in task version %d are not compared with the text of decision board %s", version, named.RecordID)
+	if first < 0 || k.ordered[first].Kind != "task.created" {
+		k.r.unchecked("that no work started before the confirmation: the file does not carry the event that recorded the first version of task %s", k.c.TaskID)
+	}
+	return true
+}
+
+func IssueSHA256(title, body string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%d\n%s%s", len(title), title, body))
+	return hex.EncodeToString(sum[:])
+}
+
+func answersBoard(answer Record, version int, hash string) bool {
+	var said struct {
+		BoardVersion int    `json:"boardVersion"`
+		BoardHash    string `json:"boardHash"`
+	}
+	return json.Unmarshal([]byte(answer.Canonical), &said) == nil && said.BoardVersion == version && said.BoardHash == hash
+}
+
+func acceptsIntake(answer Record, version int, hash string) bool {
+	var said struct {
+		Responses []struct {
+			DecisionID string `json:"decisionId"`
+			Action     string `json:"action"`
+			OptionID   string `json:"optionId"`
+			Changes    string `json:"changes"`
+		} `json:"responses"`
+	}
+	if json.Unmarshal([]byte(answer.Canonical), &said) != nil || len(said.Responses) != 1 {
+		return false
+	}
+	r := said.Responses[0]
+	return answersBoard(answer, version, hash) && r.DecisionID == "intake-confirm" && r.Action == "accept" && r.Changes == "" && r.OptionID == "start"
+}
+
+func (k *changeCheck) signedAt(s Signature) (uint64, time.Time) {
+	for _, e := range k.ordered {
+		if e.Kind == "record.signed" && e.str("signatureId") == s.SignatureID {
+			at, _ := eventTime(e.OccurredAt)
+			return e.Sequence, at
+		}
+	}
+	return 0, time.Time{}
+}
+
 func isHash(s string) bool {
 	v, err := hex.DecodeString(s)
 	return err == nil && len(v) == sha256.Size && s == strings.ToLower(s)
 }
 
-var signDomains = map[string]string{ChangeFormat: changeSignDomain, SignedFormat: exportSignDomain}
+var signDomains = map[string]string{ChangeFormat: changeSignDomain, ChangeFormatV2: changeSignDomain, ChangeFormatV3: changeSignDomain, ChangeFormatV4: changeSignDomain, SignedFormat: exportSignDomain}
 
 // signedMessage is what the instance key signs: the format's domain label, then
 // the SHA-256 of the payload text, whatever the file's size, so a key service
@@ -328,7 +550,11 @@ func signedMessage(format, payload string) []byte {
 // Ed25519 key. The signature is checked before it is returned, so a signer
 // that answers with something else never produces a file.
 func SignChange(payload string, key crypto.Signer) (ChangeEnvelope, error) {
-	return sign(ChangeFormat, payload, key)
+	format := formatOf([]byte(payload))
+	if !changeFormat(format) {
+		return ChangeEnvelope{}, errors.New("the payload is not a change bundle")
+	}
+	return sign(format, payload, key)
 }
 
 func SignExport(payload string, key crypto.Signer) (ChangeEnvelope, error) {
@@ -367,7 +593,11 @@ func instanceSigned(env ChangeEnvelope) bool {
 }
 
 // isChange reports a file that calls itself a change bundle.
-func isChange(raw []byte) bool { return formatOf(raw) == ChangeFormat }
+func isChange(raw []byte) bool { return changeFormat(formatOf(raw)) }
+
+func changeFormat(format string) bool {
+	return format == ChangeFormat || format == ChangeFormatV2 || format == ChangeFormatV3 || format == ChangeFormatV4
+}
 
 // formatOf is a file's first top-level "format" value, or "". It reads only
 // that far, so a file damaged further on, or with something after its end, is
@@ -491,13 +721,13 @@ func parseChange(raw []byte) (ChangeEnvelope, ChangePayload, error) {
 	var env ChangeEnvelope
 	var p ChangePayload
 	if err := strictJSON(raw, &env); err != nil {
-		return env, p, fmt.Errorf("the file is not a valid change bundle: %s", Clip(err.Error()))
+		return env, p, fmt.Errorf("the file is not a valid change bundle: %s", unread(err))
 	}
 	if err := strictJSON([]byte(env.Payload), &p); err != nil {
-		return env, p, fmt.Errorf("the signed content of the bundle cannot be read: %s", Clip(err.Error()))
+		return env, p, fmt.Errorf("the signed content of the bundle cannot be read: %s", unread(err))
 	}
-	if p.Format != env.Format {
-		return env, p, fmt.Errorf("the file says it is %s and its signed content says %q", ChangeFormat, Clip(p.Format))
+	if p.Format != env.Format || !changeFormat(env.Format) {
+		return env, p, fmt.Errorf("the file says it is %s and its signed content says %q", Clip(env.Format), Clip(p.Format))
 	}
 	// The same for every JSON text the payload carries as a string. Honest data
 	// never repeats a key: the store's canonical form cannot.
@@ -519,6 +749,11 @@ func parseChange(raw []byte) (ChangeEnvelope, ChangePayload, error) {
 	}
 	if p.GateResults != nil {
 		if err := refuse("the gate results", p.GateResults.Evidence, true); err != nil {
+			return env, p, err
+		}
+	}
+	if p.ReviewReport != nil {
+		if err := refuse("the review's report", p.ReviewReport.Text, true); err != nil {
 			return env, p, err
 		}
 	}
@@ -561,6 +796,12 @@ type changeCheck struct {
 	// the merge: statements stored before it are what the merge could be
 	// decided on. 0 when what the file says about the merge failed.
 	mergedAt uint64
+	format   string
+
+	workspace string
+	report    *ReviewReport
+	twice     bool
+	o         Options
 }
 
 func checkChange(r *Report, raw []byte, o Options) {
@@ -570,7 +811,7 @@ func checkChange(r *Report, raw []byte, o Options) {
 		return
 	}
 	c := p.Change
-	r.proved("a %s file for workspace %s, one change (task %s): %d events, %d record versions, %d signatures", ChangeFormat, p.WorkspaceID, c.TaskID, len(p.Events), len(p.Records)+len(p.SupportingRecords), len(p.Signatures))
+	r.proved("a %s file for workspace %s, one change (task %s): %d events, %d record versions, %d signatures", p.Format, p.WorkspaceID, c.TaskID, len(p.Events), len(p.Records)+len(p.SupportingRecords), len(p.Signatures))
 	o.foreign = !checkWorkspace(r, p.WorkspaceID, o)
 	if o.Head != nil || len(o.Heads) > 0 {
 		r.fail("a change bundle holds a pick of events, not a whole trail, so it cannot be compared with an end of the trail")
@@ -586,18 +827,21 @@ func checkChange(r *Report, raw []byte, o Options) {
 	r.group = "records"
 	all := Bundle{Records: append(slices.Clone(p.Records), p.SupportingRecords...)}
 	content := checkRecords(r, all)
-	k := &changeCheck{r: r, c: c, events: map[uint64]event{}, records: map[string]Record{}, sigs: p.Signatures}
+	k := &changeCheck{r: r, c: c, format: p.Format, workspace: p.WorkspaceID, report: p.ReviewReport, o: o, events: map[uint64]event{}, records: map[string]Record{}, sigs: p.Signatures}
 	for _, x := range p.Events {
 		e := event{Event: x}
 		_ = json.Unmarshal([]byte(x.Payload), &e.p)
 		want, err := HashEvent(p.WorkspaceID, x)
 		e.sound = err == nil && want == x.Hash
-		k.events[x.Sequence] = e
+		_, dup := k.events[x.Sequence]
+		k.events[x.Sequence], k.twice = e, k.twice || dup
 		k.ordered = append(k.ordered, e)
 	}
 	for _, rec := range all.Records {
 		key := fmt.Sprintf("%s/%d", rec.RecordID, rec.Version)
-		if _, dup := k.records[key]; !dup && content[key+"/"+rec.ContentHash] {
+		_, dup := k.records[key]
+		k.twice = k.twice || dup
+		if !dup && content[key+"/"+rec.ContentHash] {
 			k.records[key] = rec
 			k.sound = append(k.sound, rec)
 		}
@@ -638,7 +882,7 @@ func checkChange(r *Report, raw []byte, o Options) {
 	r.unchecked("which commit landed on the base branch: \"the commit that merged\" in this bundle is the pull request's last commit, and the commit a merge or a merge queue created from it is in no record")
 	r.unchecked("the operator's honesty: the instance signature proves this bundle came from the holder of the instance key and was not changed since; it proves nothing about whether an operator of that instance recorded the truth")
 	r.unchecked("that these events are in the workspace's audit trail and that none about this change was left out: the bundle holds a pick of events, and only the instance signature vouches for the pick")
-	r.unchecked("that no decision board was left out: a board names its task, and a task names only the boards whose answers widened its scope, so the rest of the list of boards is the instance's word")
+	r.unchecked("that no decision board was left out: a board names its task, and a task names only the boards whose answers started it or widened its scope, so the rest of the list of boards is the instance's word")
 	r.unchecked("that the checked commit is the one the approver looked at: the approver's passkey signs the task version, and the link from that version to a commit is the instance's record")
 	r.unchecked("that the signer was allowed to approve the merge: the rule (a person who is not the break-glass account) is applied by the instance, and the bundle cannot show it")
 	r.unchecked("the runner's signatures on the gate results and the run manifests: carried in the bundle, not re-checked by this tool")
@@ -648,6 +892,12 @@ func checkChange(r *Report, raw []byte, o Options) {
 	}
 	if !c.ReviewVerdict.Stored {
 		r.unchecked("the review verdict: %s", VerdictNotStored)
+	}
+	if p.Format == ChangeFormatV3 {
+		k.personUnchecked()
+	}
+	if p.Format == ChangeFormatV4 {
+		k.overruleUnchecked()
 	}
 	if len(k.chain) > 1 {
 		r.unchecked("that task version %d has the same edits as version %d, the oldest version its links lead back to: the bundle holds the instance's link records between them and nothing that lets this tool compare the commits", c.Checked.Version, k.chain[len(k.chain)-1].Version)
@@ -736,7 +986,7 @@ func (k *changeCheck) taskVersion() {
 		k.r.fail("task version: the bundle does not hold version %d of task %s with content that matches content hash %s", c.Checked.Version, c.TaskID, c.Checked.TaskHash)
 		return
 	}
-	k.chain = []CheckedVersion{c.Checked}
+	k.chain = []CheckedVersion{{Version: c.Checked.Version, TaskHash: c.Checked.TaskHash, Commit: c.Checked.Commit}}
 	for _, id := range c.Links {
 		var l struct {
 			Kind, TaskID                           string
@@ -879,7 +1129,11 @@ func (k *changeCheck) merged() {
 		k.r.fail("merged commit: no event in the bundle records that task %s moved to merged", c.TaskID)
 		return
 	}
-	k.r.proved("the commit that merged is the commit that was checked (%s), by %s (event %d); the instance records it as the pull request's last commit", c.Checked.Commit, phrase(c.Merged.Source), c.Merged.EventSequence)
+	written := phrase("")
+	if e.p["recordedLater"] == true {
+		written = "; the instance wrote this event later, from what it had stored"
+	}
+	k.r.proved("the commit that merged is the commit that was checked (%s), by %s (event %d); the instance records it as the pull request's last commit%s", c.Checked.Commit, phrase(c.Merged.Source), c.Merged.EventSequence, written)
 }
 
 // attempt reports a merge event of the task that says it merged; with a
@@ -1000,6 +1254,9 @@ func (k *changeCheck) statements() {
 		for _, x := range classes {
 			m, _ := x.(map[string]any)
 			name, _ := m["class"].(string)
+			if own, _ := m["name"].(string); name == "workspace" && own != "" {
+				name = fmt.Sprintf("workspace %q", own)
+			}
 			names = append(names, Clip(name))
 		}
 		k.r.proved("risk classes: event %d (%s) for task version %d at the checked commit names %d: %s", seq, later(e.Kind), c.Checked.Version, len(names), phrase(strings.Join(names, ", ")))
@@ -1207,16 +1464,32 @@ func (k *changeCheck) verdict() {
 	if k.mergedAt == 0 {
 		return
 	}
-	var before []event
-	for _, e := range k.ordered {
-		switch {
-		case e.Kind != ReviewVerdictKind || e.str("taskId") != c.TaskID:
-		case e.Sequence < k.mergedAt:
-			before = append(before, e)
-		default:
-			k.r.unchecked("a review verdict stored as event %d, after %s: %q for commit %s; it cannot be what the merge was decided on, so it is not counted", e.Sequence, k.moment(), e.str("verdict"), e.str("commit"))
-		}
+	merge := k.events[c.Merged.EventSequence]
+	b := c.ReviewBasis
+	switch {
+	case k.format == ChangeFormatV4:
+		k.overrule(merge)
+		return
+	case b != nil && b.Kind == BasisOverrule || slices.ContainsFunc(k.ordered, func(e event) bool {
+		return k.attempt(e, c.Merged.Commit) && strings.HasPrefix(e.str("reviewBasis"), BasisOverrule+":")
+	}):
+		k.r.fail("review verdict: Forelead's review blocked this change and a person overruled it, and a %s bundle cannot show that; it needs %s", k.format, ChangeFormatV4)
+		return
+	case k.format == ChangeFormatV3:
+		k.person(merge, k.report)
+		return
+	case k.report != nil || b != nil && b.RecordID != "" || strings.HasPrefix(merge.str("reviewBasis"), BasisPerson+":"):
+		k.r.fail("review verdict: the merge was decided on a person's own review, and a %s bundle cannot show that; it needs %s", k.format, ChangeFormatV3)
+		return
+	case k.format == ChangeFormatV2:
+		k.basis(merge)
+		return
 	}
+	if b != nil || c.Checked.CheckpointRequestHash != "" || merge.str("reviewSource") == OffrunnerSource {
+		k.r.fail("review verdict: the merge was decided on the control plane's own review, and a %s bundle cannot show that; it needs %s", ChangeFormat, ChangeFormatV2)
+		return
+	}
+	before := k.storedVerdicts()
 	at, shown := -1, []event(nil)
 	for i, version := range k.chain {
 		for _, e := range before {
@@ -1247,14 +1520,7 @@ func (k *changeCheck) verdict() {
 			return
 		}
 		k.changed("review verdict", e.Sequence)
-		switch said := e.str("verdict"); {
-		case said == "blocking" || amount == "blocking":
-			amount = "blocking"
-		case said == "no blocking issues" || amount == "no blocking issues":
-			amount = "no blocking issues"
-		default:
-			amount = "could not verify"
-		}
+		amount = stronger(amount, e.str("verdict"))
 	}
 	deciding := slices.IndexFunc(shown, func(e event) bool { return e.Sequence == v.EventSequence })
 	if len(shown) != len(v.Events) || deciding < 0 || shown[deciding].str("verdict") != amount || v.Verdict != amount || v.Statement != "" {
@@ -1280,6 +1546,89 @@ func (k *changeCheck) verdict() {
 	default:
 		k.r.proved("review verdict: %q, stored as event %d (%s) before %s, for commit %s of task version %d; the commit that merged has no statement of its own stored before that event, and version %d, the one that merged, is joined to that version by the bundle's link records with the same card and the same sources; %s",
 			amount, v.EventSequence, ReviewVerdictKind, k.moment(), k.chain[at].Commit, k.chain[at].Version, c.Checked.Version, named)
+	}
+}
+
+func (k *changeCheck) storedVerdicts() (before []event) {
+	for _, e := range k.ordered {
+		switch {
+		case e.Kind != ReviewVerdictKind || e.str("taskId") != k.c.TaskID:
+		case e.Sequence < k.mergedAt:
+			before = append(before, e)
+		default:
+			k.r.unchecked("a review verdict stored as event %d, after %s: %q for commit %s; it cannot be what the merge was decided on, so it is not counted", e.Sequence, k.moment(), e.str("verdict"), e.str("commit"))
+		}
+	}
+	return before
+}
+
+func (k *changeCheck) names(merge event, b ReviewBasis) bool {
+	return k.c.Merged.Source == MergedByEvent && merge.str("reviewSource") == b.Source && merge.str("reviewBasis") == b.Event() &&
+		merge.str("checkpointRequestHash") == b.CheckpointRequestHash && merge.str("takeoverBy") == b.TakeoverBy
+}
+
+func (k *changeCheck) basis(merge event) {
+	c, v, b := k.c, k.c.ReviewVerdict, k.c.ReviewBasis
+	switch {
+	case b == nil:
+		k.r.fail("review basis: a %s bundle names the review its merge was decided on, and this one names none", ChangeFormatV2)
+		return
+	case !k.names(merge, *b):
+		k.r.fail("review basis: the bundle says the merge was decided on %q, and merge event %d does not say that", b.Event(), c.Merged.EventSequence)
+		return
+	case b.Source != OffrunnerSource || !(b.Kind == BasisCoordinator && b.CheckpointRequestHash == "") && (b.CheckpointRequestHash == "" || b.CheckpointRequestHash != c.Checked.CheckpointRequestHash):
+		k.r.fail("review basis: it is not the control plane's review of the checked version's publish checkpoint")
+		return
+	case !merge.sound:
+		return
+	}
+	switch b.Kind {
+	case BasisNone:
+		k.r.fail("review basis: the merge recorded no review it was decided on")
+	case BasisCoordinator:
+		if b.CoordinatorCommentID <= 0 || b.TakeoverBy == "" || b.StatementSequence != 0 {
+			k.r.fail("review basis: a coordinator takeover names its comment and who took over")
+			return
+		}
+		for _, seq := range v.Events {
+			e, ok := k.events[seq]
+			if !ok || e.Kind != ReviewVerdictKind || e.str("taskId") != c.TaskID || e.str("commit") != c.Checked.Commit || seq >= k.mergedAt {
+				k.r.fail("review verdict: event %d is listed for commit %s and is not a review verdict stored for it before %s", seq, c.Checked.Commit, k.moment())
+				return
+			}
+			if e.str("source") != OffrunnerSource || e.num("version") != c.Checked.Version || e.str("taskHash") != c.Checked.TaskHash || e.str("checkpointRequestHash") != b.CheckpointRequestHash {
+				k.r.fail("review verdict: event %d is not the control plane's review of task version %d at its publish checkpoint", seq, c.Checked.Version)
+				return
+			}
+			k.r.unchecked("review verdict: the control plane's review stored %q for commit %s as event %d", e.str("verdict"), c.Checked.Commit, seq)
+		}
+		unnamed := ""
+		if b.CheckpointRequestHash == "" {
+			unnamed = ", with no publish checkpoint named"
+		}
+		k.r.not("review verdict: not proved by a stored review: coordinator takeover by %s (comment %s on the pull request)%s", Clip(b.TakeoverBy), strconv.FormatInt(b.CoordinatorCommentID, 10), unnamed)
+	case BasisStatement:
+		e, ok := k.events[b.StatementSequence]
+		switch {
+		case b.CoordinatorCommentID != 0 || b.TakeoverBy != "":
+			k.r.fail("review basis: a statement basis names no takeover")
+		case !ok || e.Kind != ReviewVerdictKind || e.str("taskId") != c.TaskID || e.str("commit") != c.Checked.Commit:
+			k.r.fail("review basis: event %d is not in the file or is not a review verdict for commit %s of task %s", b.StatementSequence, c.Checked.Commit, c.TaskID)
+		case e.Sequence >= k.mergedAt:
+			k.r.fail("review basis: event %d was stored after %s, so the merge cannot have been decided on it", e.Sequence, k.moment())
+		case !CountsForEnforced(e.Payload, c.Checked.Version, c.Checked.TaskHash, b.CheckpointRequestHash):
+			k.r.fail("review basis: event %d is not the control plane's review of task version %d at its publish checkpoint", e.Sequence, c.Checked.Version)
+		case !v.Stored || v.Statement != "" || v.EventSequence != e.Sequence || len(v.Events) != 1 || v.Events[0] != e.Sequence || v.Verdict != e.str("verdict"):
+			k.r.fail("review verdict: the bundle's verdict line does not show exactly the basis statement, event %d", e.Sequence)
+		case !e.sound:
+			k.changed("review verdict", e.Sequence)
+		case e.str("verdict") != "no blocking issues":
+			k.r.not("review verdict: the control plane's review stored %q (event %d) for the commit that merged, not \"no blocking issues\"", e.str("verdict"), e.Sequence)
+		default:
+			k.r.proved("review verdict: %q, stored as event %d (%s) before %s by the control plane's own review of the commit that merged, bound to its publish checkpoint; it is a model's judgement", e.str("verdict"), e.Sequence, ReviewVerdictKind, k.moment())
+		}
+	default:
+		k.r.fail("review basis: %q is not a kind of basis this checker knows", Clip(b.Kind))
 	}
 }
 
@@ -1317,13 +1666,27 @@ func (k *changeCheck) sources() {
 	}
 	queue := []ref{{c.TaskID, c.Checked.Version, 0}}
 	answered, ok, unknown := false, true, false
-	for _, b := range c.Boards {
+	checked, _ := k.record(c.TaskID, c.Checked.Version)
+	from, err := StartedFrom([]byte(checked.Canonical))
+	if err != nil || (from == nil) != (c.StartedFrom == nil) {
+		k.r.fail("the bundle and task version %d do not agree on whether a confirmation started the work, or what the task says about it cannot be read", c.Checked.Version)
+		ok = false
+	}
+	boards := c.Boards
+	if from != nil && c.StartedFrom != nil {
+		boards = append(slices.Clone(boards), *c.StartedFrom)
+	}
+	for n, b := range boards {
+		raisedFor := c.TaskID
+		if n == len(c.Boards) {
+			raisedFor = from.ReaderTaskID
+		}
 		board, have := k.latest(b.RecordID)
 		var content struct {
 			TaskID string `json:"taskId"`
 		}
-		if !have || json.Unmarshal([]byte(board.Canonical), &content) != nil || content.TaskID != c.TaskID {
-			k.r.fail("decision board %s is not in the bundle or is not a board for task %s", b.RecordID, c.TaskID)
+		if !have || json.Unmarshal([]byte(board.Canonical), &content) != nil || content.TaskID != raisedFor {
+			k.r.fail("decision board %s is not in the bundle or is not a board for task %s", b.RecordID, raisedFor)
 			ok = false
 			continue
 		}
@@ -1360,6 +1723,9 @@ func (k *changeCheck) sources() {
 			k.r.proved("decision board %s: answered, \"decision:answered\" signature %s", b.RecordID, proof)
 		}
 	}
+	if from != nil && c.StartedFrom != nil && !k.startedFrom(*from, *c.StartedFrom) {
+		ok = false
+	}
 	// A task whose scope was widened names the decision in its own content:
 	// that board and that answer have to be among the boards above.
 	var task struct {
@@ -1371,7 +1737,6 @@ func (k *changeCheck) sources() {
 			AnswerHash     string `json:"answerHash"`
 		} `json:"scopeGrants"`
 	}
-	checked, _ := k.record(c.TaskID, c.Checked.Version)
 	_ = json.Unmarshal([]byte(checked.Canonical), &task)
 	for _, g := range task.ScopeGrants {
 		board, haveBoard := k.record(g.BoardRecordID, g.BoardVersion)

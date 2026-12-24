@@ -5,10 +5,12 @@ computer. It re-computes every hash and every passkey signature in the file
 and compares them with what the file's owner gave you. Then it says, one line
 per check, what it proved and what it could not.
 
-It reads two kinds of file:
+It reads three kinds of file:
 
 - **An audit export**: the events a workspace recorded, in order, with the
   records people signed and their passkey signatures.
+- **A signed audit export**: an audit export inside the signature of the
+  server that made it.
 - **A change bundle**: what was recorded about one change to the code before
   it was merged, signed by the server that recorded it.
 
@@ -36,8 +38,9 @@ message, their published security page, read out on a call):
    name (the "relying party ID", for example `forelead.example`) and the full
    address (the "origin", for example `https://forelead.example`).
 2. **The signer list.** A JSON file that lists the passkeys the owner trusts
-   and whose they are. For a change bundle it must also name the server's own
-   key (the "instance key"). Lists come in three formats:
+   and whose they are. For a change bundle or a signed audit export it must
+   also name the public half of the server's own key (the "instance key").
+   The server signs with the private half. Lists come in three formats:
    `forelead-signers-v1`; `forelead-signers-v2`, which can name instance keys;
    and `forelead-signers-v3`, which also names the workspace and when each
    passkey was enrolled and revoked.
@@ -45,8 +48,12 @@ message, their published security page, read out on a call):
    event before it, so the newest event's number and hash, written
    `SEQUENCE:HASH`, pin the whole trail up to that point. This is the "head".
    The owner keeps heads over time somewhere the server cannot change them.
-   Give the newest one with `-head`, or the whole list with `-heads FILE` (one
-   `SEQUENCE:HASH` per line, anything after it on the line a note).
+   Give the newest one with `-head` (`SEQUENCE:HASH`, or the hash alone), or
+   the whole list with `-heads FILE` (one `SEQUENCE:HASH` per line). Text
+   after a space on the same line is a note, such as the date the head was
+   saved. A note may not hold a hash or anything that looks like another head:
+   the tool then refuses the file with exit code 2, so that a second head on a
+   line is never skipped.
 
 Without the list and the heads, the tool can only say the file agrees with
 itself. Its result then says NOT ANCHORED, and a forger who rewrote the whole
@@ -66,7 +73,13 @@ For an audit export:
 - every signature the trail records is in the file;
 - with a `forelead-signers-v3` list: the list is for this workspace, each
   signature was made while its passkey was in force, and the list agrees with
-  the trail about each passkey.
+  the trail about each passkey;
+- for a signed audit export: the server's signature over the export, checked
+  with the instance key from your signer list, so an export changed after
+  signing fails. An export that is not in a signed envelope gets a NOT CHECKED
+  line that says so, and so does an export in parts when none of its parts is
+  signed. When some parts are signed and others are not, each unsigned part is
+  a FAIL, with or without `-strict`.
 
 For a change bundle:
 
@@ -82,8 +95,8 @@ For a change bundle:
 ## What it does not check
 
 - **Whether the server's operator recorded the truth.** The server's signature
-  shows which key made the bundle and that nobody changed it since. It does
-  not show that what was recorded happened.
+  shows which key made the bundle or signed export and that nobody changed it
+  since. It does not show that what was recorded happened.
 - **Anything the file does not hold.** The code itself, and what only the
   code host knows: who made each commit, the reviews and comments, which
   commit landed on the main branch.
@@ -153,7 +166,11 @@ with `; the NOT CHECKED lines say what no check here covers`, as above.
 The exit code is 0 when nothing failed, 1 when something failed, and 2 when
 the command was used wrongly or a file could not be used (it is missing, too
 large, or not a valid signer list or list of heads), or when the files given
-cannot be the parts of one export. NOT PROVED and NOT ANCHORED never count as
+cannot be the parts of one export. It is also 2, with "no result for or against
+the file", when a complete file says it has a Forelead format with a higher
+number than this version knows. Check it with the newest version then: 2 is
+never a pass. With `-print-signers`, a file whose signers cannot be taken out
+ends with 1. NOT PROVED and NOT ANCHORED never count as
 a pass, but on their own they exit 0. **Use `-strict`**: then they exit 1 too.
 Use it for an export of the whole trail and for a change bundle. An export of
 only some of the trail (a date range that does not start at the first event,
@@ -169,29 +186,35 @@ your terminal.
 
 ## Running it
 
+From the `examples` directory (see the worked example below):
+
 ```
 forelead-verify -rp-id forelead.example -origin https://forelead.example \
-  -signers signers.json -head 1234:<hash> -strict export.json
+  -signers example-signers.json -head "$(cat example-head.txt)" -strict example-export.json
 ```
 
 - `-rp-id ID` and `-origin URL`: the address the owner's people sign in at.
   Both are required.
 - `-signers FILE`: the owner's signer list.
-- `-head SEQUENCE:HASH`, or `-heads FILE`: the head, or the saved heads. For
-  audit exports only: a change bundle holds a pick of events, not a whole
-  trail.
+- `-head SEQUENCE:HASH` (or the hash alone), or `-heads FILE`: the head, or
+  the saved heads. For audit exports only: a change bundle holds a pick of
+  events, not a whole trail.
 - `-strict`: also fail on NOT PROVED and NOT ANCHORED.
 - `forelead-verify -print-signers FILE` prints the signers a file names, in the
   signer list format, marked unverified. It is for an owner who is making a
-  list. A list copied from the file you are checking proves nothing.
+  list. A list copied from the file you are checking proves nothing. For a
+  change bundle the list includes the instance key the bundle carries. For a
+  signed audit export it names passkeys only (`forelead-signers-v1`): to check
+  that export, the owner adds the instance's public key, confirmed some other
+  way, in a `forelead-signers-v2` or `forelead-signers-v3` list.
 
 An audit export too large for one file comes in parts, named
 `...-part-1-of-3.json` and so on. Give all the parts in one run, in any
-order, with the same options. The tool first prints `JOINED: 3 files checked
-as one export of events 1 to N`, then checks them as one export. It also holds
-each part to what that part says of itself, so some FAIL lines name a file.
-Files that cannot be the parts of one export are refused with exit code 2 and
-a line that says why.
+order, with the same options. The tool first prints a line such as
+`JOINED: N files checked as one export of events A to B`, then checks them as
+one export. It also holds each part to what that part says of itself, so some
+FAIL lines name a file. Files that cannot be the parts of one export are
+refused with exit code 2 and a line that says why.
 
 The tool does not check how many parts there should be, from the file names
 or from anything in the files. Without a head, a missing last part looks like
@@ -208,8 +231,8 @@ with the command.
 
 The `examples` directory holds a made-up workspace (`ws-example`, signer
 "Example Approver", keys made for the example only), its signer lists and
-heads, a change bundle, and copies of each that were tampered with. Run these
-from that directory.
+heads, a signed audit export, a change bundle, and copies of each that were
+tampered with. Run these from that directory.
 
 ### An audit export
 
@@ -218,9 +241,10 @@ forelead-verify -rp-id forelead.example -origin https://forelead.example \
   -signers example-signers.json -head "$(cat example-head.txt)" -strict example-export.json
 ```
 
-This exits 0 and ends `RESULT: 8 PASS, 0 FAIL, 0 NOT PROVED, 0 NOT
-ANCHORED`, with one NOT CHECKED line: this list format has no dates. Run the
-same command on each tampered copy:
+This exits 0, and its last line begins `RESULT: 8 PASS, 0 FAIL, 0 NOT
+PROVED, 0 NOT ANCHORED`. It has two NOT CHECKED lines: the file is not in a
+signed envelope, and this list format has no dates. Run the same command on
+each tampered copy:
 
 | File | What was done | What the tool says |
 | --- | --- | --- |
@@ -247,9 +271,9 @@ forelead-verify -rp-id forelead.example -origin https://forelead.example \
   -signers example-signers-v3.json -head "$(cat example-head-dated.txt)" -strict example-export-dated.json
 ```
 
-This exits 0 and ends `RESULT: 12 PASS, 0 FAIL, 0 NOT PROVED, 0 NOT
-ANCHORED`. Its lines say the list is for this workspace, the signature was
-made while the passkey was in force, and the trail records the download of
+This exits 0, and its last line begins `RESULT: 12 PASS, 0 FAIL, 0 NOT PROVED,
+0 NOT ANCHORED`. Its lines say the list is for this workspace, the signature
+was made while the passkey was in force, and the trail records the download of
 this list. Two tampered lists fail it:
 
 | List | What was done | What the tool says |
@@ -269,14 +293,43 @@ forelead-verify -rp-id forelead.example -origin https://forelead.example \
   example-export-part-3-of-3.json example-export-part-1-of-3.json example-export-part-2-of-3.json
 ```
 
-This starts `JOINED: 3 files checked as one export of events 1 to 9`, exits 0
-and ends `RESULT: 12 PASS, 0 FAIL, 0 NOT PROVED, 0 NOT ANCHORED`, whatever the
-order of the files. Two sets of files are refused, with exit code 2:
+This starts `JOINED: 3 files checked as one export of events 1 to 9` and exits
+0, and its last line begins `RESULT: 12 PASS, 0 FAIL, 0 NOT PROVED, 0 NOT
+ANCHORED`, whatever the order of the files. Two sets of files are refused,
+with exit code 2:
 
 | Files | What was done | What the tool says |
 | --- | --- | --- |
 | Parts 1 and 3 | Part 2 was left out. | Events 4 to 6 are in none of the files: a part is missing, or the events were left out. |
 | Parts 1 and 3 with `broken-part-2-of-3-other-workspace.json` | Part 2 was taken from another workspace's trail. | The parts of one export are all of one workspace. |
+
+### A signed audit export
+
+`example-signed-export.json` is `example-export.json` inside the server's
+signature. `example-signers.json` names no instance key and
+`example-signers-v3.json` names none either, so use `example-signers-v2.json`:
+
+```
+forelead-verify -rp-id forelead.example -origin https://forelead.example \
+  -signers example-signers-v2.json -head "$(cat example-head.txt)" -strict example-signed-export.json
+```
+
+This exits 0, and its last line begins `RESULT: 9 PASS, 0 FAIL, 0 NOT PROVED,
+0 NOT ANCHORED`. The extra PASS is the server's signature, checked with the
+instance's public key in the list. Run the same command on each tampered copy;
+each exits 1:
+
+| File | What was done | What the tool says |
+| --- | --- | --- |
+| `broken-signed-export-changed.json` | The signed record was edited after the export was signed. | FAIL: the export is not what the instance key signed, the record's content does not match its content hash, and the signature signs other content. |
+| `broken-signed-export-other-key.json` | The export was signed again with another instance key. | FAIL: signed with an instance key that is not in the signer list. |
+| `broken-signed-export-no-signature.json` | The server's signature was taken out of the envelope. | FAIL: the export has no instance signature. |
+
+`example-signed-export-part-1-of-3.json` to `-part-3-of-3.json` are the
+three parts above, each part signed. With `example-signers-v2.json`,
+`-head "$(cat example-head-parts.txt)"` and `-strict`, the three parts exit
+0, and the last line begins `RESULT: 11 PASS, 0 FAIL, 0 NOT PROVED, 0 NOT
+ANCHORED`. There is one PASS line for the signature on each part.
 
 ### A change bundle
 
@@ -285,10 +338,10 @@ forelead-verify -rp-id forelead.example -origin https://forelead.example \
   -signers example-signers-v2.json -strict example-change-bundle.json
 ```
 
-This exits 0 and ends `RESULT: 19 PASS, 0 FAIL, 0 NOT PROVED, 0 NOT
-ANCHORED`, after the NOT CHECKED lines that say what the bundle cannot show.
-Each tampered copy also fails the first check, the server's signature, because
-the bundle is no longer what the instance key signed:
+This exits 0, and its last line begins `RESULT: 19 PASS, 0 FAIL, 0 NOT PROVED,
+0 NOT ANCHORED`, after the NOT CHECKED lines that say what the bundle cannot
+show. Each tampered copy also fails the first check, the server's signature,
+because the bundle is no longer what the instance key signed:
 
 | File | What was done | What the tool says |
 | --- | --- | --- |

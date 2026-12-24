@@ -36,7 +36,7 @@ func assertion(t testing.TB, recordID string, version int, hash, meaning string)
 }
 
 // assertionBy is assertion with the passkey given, so one credential can sign several records.
-func assertionBy(t testing.TB, key *ecdsa.PrivateKey, recordID string, version int, hash, meaning string) sigverify.Assertion {
+func assertionBy(t testing.TB, key *ecdsa.PrivateKey, recordID string, version int, hash, meaning string, credential ...string) sigverify.Assertion {
 	t.Helper()
 	point, _ := key.PublicKey.Bytes()
 	cose := append([]byte{0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20}, point[1:33]...)
@@ -54,7 +54,7 @@ func assertionBy(t testing.TB, key *ecdsa.PrivateKey, recordID string, version i
 	if err != nil {
 		t.Fatal(err)
 	}
-	credID := []byte("credential-1")
+	credID := []byte(append(credential, "credential-1")[0])
 	raw, _ := json.Marshal(protocol.CredentialAssertionResponse{
 		PublicKeyCredential: protocol.PublicKeyCredential{Credential: protocol.Credential{ID: protocol.URLEncodedBase64(credID).String(), Type: "public-key"}, RawID: credID},
 		AssertionResponse:   protocol.AuthenticatorAssertionResponse{AuthenticatorResponse: protocol.AuthenticatorResponse{ClientDataJSON: clientData}, AuthenticatorData: authData, Signature: sig},

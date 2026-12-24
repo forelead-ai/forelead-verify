@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,7 @@ type changeFixture struct {
 	instance ed25519.PrivateKey
 	// Sequence numbers of the events finish writes, for tests that edit them.
 	riskAt, acceptedAt, verdictAt, mergeAt, movedAt, checksAt uint64
+	mergeExtra                                                map[string]any
 }
 
 func newChange(t testing.TB) *changeFixture {
@@ -145,7 +147,11 @@ func (f *changeFixture) finish(checked Record, commit string, accepted CheckedVe
 		f.verdictAt = f.event(ReviewVerdictKind, bind(c.Checked, map[string]any{"verdict": "no blocking issues", "basis": "derived"}))
 		c.ReviewVerdict = ChangeVerdict{Stored: true, Verdict: "no blocking issues", EventSequence: f.verdictAt, Events: []uint64{f.verdictAt}}
 	}
-	f.mergeAt = f.event("task.merge.attempted", map[string]any{"taskId": chTask, "version": checked.Version, "commit": commit, "action": "merge", "result": "merged", "repository": chRepo, "prNumber": chPR})
+	merge := map[string]any{"taskId": chTask, "version": checked.Version, "commit": commit, "action": "merge", "result": "merged", "repository": chRepo, "prNumber": chPR}
+	for k, v := range f.mergeExtra {
+		merge[k] = v
+	}
+	f.mergeAt = f.event("task.merge.attempted", merge)
 	f.movedAt = f.event("task.transitioned", map[string]any{"taskId": chTask, "sequence": 9, "from": "in_review", "to": "merged"})
 	f.skip()
 	f.checksAt = f.event("task.checks.recorded", map[string]any{"taskId": chTask, "repository": chRepo, "prNumber": chPR, "outcome": "merged", "head": commit,
@@ -223,7 +229,11 @@ func (f *changeFixture) seal() []byte {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	env, err := SignChange(string(payload), f.instance)
+	format := f.p.Format
+	if !changeFormat(format) {
+		format = ChangeFormat
+	}
+	env, err := sign(format, string(payload), f.instance)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -686,6 +696,12 @@ func TestChangeBundleOlderTask(t *testing.T) {
 			[]string{"NOT PROVED risk classes not recorded for task version 1; that is not the same as no classes"}, 1},
 		"no run manifest": {plainChange, func(f *changeFixture) { f.p.RunManifests = []RunManifest{} },
 			[]string{"NOT PROVED no run manifest is stored for the checked commit or the commits it refreshes"}, 1},
+		"run manifests that name their sessions": {plainChange, func(f *changeFixture) {
+			for _, kind := range []string{"start", "repair"} {
+				content := `{"apiVersion":"v2","jobId":"job-1","session":{"given":[{"kind":"repository-map","sha256":"` + hashOf("map") + `"}],"id":"` + kind + `","kind":"` + kind + `"},"taskId":"` + chTask + `"}`
+				f.p.RunManifests = append(f.p.RunManifests, RunManifest{ContentHash: hashOf(content), Canonical: content, Signature: strings.Repeat("ab", 64), SignedByRunner: "runner-1", Commits: f.p.RunManifests[0].Commits})
+			}
+		}, []string{"PASS 3 run manifests: content hash re-computed; 3 carry a runner signature"}, 0},
 		"a run manifest from before runs were signed": {plainChange, func(f *changeFixture) { f.p.RunManifests[0].Signature, f.p.RunManifests[0].SignedByRunner = "", "" },
 			[]string{"PASS 1 run manifests: content hash re-computed; 0 carry a runner signature; 1 were stored before runs were signed"}, 0},
 		"a statement filled in later": {plainChange, func(f *changeFixture) {
@@ -1521,6 +1537,198 @@ func TestChangeBundleScopeGrantIsADecision(t *testing.T) {
 	}
 }
 
+type confirmed struct {
+	board, title, before, asks, answerers, expires, response, first, firstBy string
+	early                                                                    bool
+}
+
+func confirmedChange(t testing.TB, edits ...func(*confirmed)) *changeFixture {
+	const title, body = "Add a filter", "## Done when\n\n- it works"
+	c := confirmed{board: "Issue text fingerprint (SHA-256): " + IssueSHA256(title, body), title: title, asks: `{"id":"intake-confirm"}`, answerers: `"u1"`, expires: "2026-12-01T00:00:00Z", response: `{"action":"accept","decisionId":"intake-confirm","optionId":"start"}`}
+	for _, edit := range edits {
+		edit(&c)
+	}
+	f := newChange(t)
+	ask := func(version int, text string) Record {
+		return f.record("board-1", version, `{"answerers":[`+c.answerers+`],"decisions":[`+c.asks+`],"derivedFrom":[],"expiresAt":"`+c.expires+`","kind":"decision-board","summary":"`+text+`","taskId":"holder-1"}`, "")
+	}
+	replied := func(board Record, response string) string {
+		return fmt.Sprintf(`{"boardHash":%q,"boardRecordId":"board-1","boardVersion":%d,"derivedFrom":[%s],"kind":"decision-answer","responses":[%s]}`, board.ContentHash, board.Version, source("decision-board", board, "answer"), response)
+	}
+	answers := []string{"answer-1"}
+	board := Record{}
+	if c.before != "" {
+		board = ask(1, c.before)
+	}
+	answered := board
+	if board = ask(board.Version+1, c.board); c.before == "" {
+		answered = board
+	}
+	if c.first != "" {
+		f.record("answer-0", 1, replied(answered, c.first), "decision:answered")
+		answered = board
+		answers = append(answers, "answer-0")
+		if c.firstBy != "" {
+			f.p.Signatures[0].SignerID = c.firstBy
+		}
+	}
+	answer := replied(answered, c.response)
+	intake := fmt.Sprintf(`{"board":{"answerHash":%q,"answerRecordId":"answer-1","hash":%q,"recordId":"board-1","signerId":"u1","version":%d},"issueSHA256":%q,"readerTaskId":"holder-1","source":"confirmed"}`, hashOf(answer), board.ContentHash, board.Version, IssueSHA256(title, body))
+	issue, err := json.Marshal(map[string]any{"issue": map[string]string{"title": c.title, "body": body}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.early {
+		f.record("answer-1", 1, answer, "decision:answered")
+	}
+	task := f.record(chTask, 1, strings.Replace(taskContent("", ""), `"contract":{`, `"contract":{"inputs":`+string(issue)+`,"intake":`+intake+`,`, 1), "merge:approved")
+	if c.early {
+		f.record("answer-1", 1, answer, "decision:answered")
+	}
+	f.p.Change.Approval = ChangeApproval{SignatureID: "sig-" + chTask + "-1", Version: 1}
+	f.p.Change.StartedFrom, f.p.Change.Decisions = &ChangeBoard{RecordID: "board-1", Answers: answers}, DecisionsRecorded
+	f.finish(task, chCommit, CheckedVersion{Version: 1, TaskHash: task.ContentHash, Commit: chCommit})
+	return f
+}
+
+func TestChangeBundleConfirmationIsADecision(t *testing.T) {
+	f := confirmedChange(t)
+	r := CheckWith(f.seal(), f.options())
+	got := said(r)
+	if len(r.Failures)+len(r.NotProved) != 0 || !strings.Contains(got, `PASS decision board board-1: answered, "decision:answered" signature sig-answer-1-1`) ||
+		!strings.Contains(got, "PASS the summary of the card was confirmed: task version 1 names decision board board-1, and signer u1 accepted it with signature sig-answer-1-1") || strings.Contains(got, "PASS no decision recorded") {
+		t.Fatalf("a task that started from a confirmation:\n%s", got)
+	}
+	rerecord := func(f *changeFixture, id, old, new string) {
+		rec := &f.p.Records[0]
+		if rec.RecordID != id {
+			rec = f.support(id)
+		}
+		was := rec.ContentHash
+		rewrite(rec, old, new)
+		for i := range f.p.Events {
+			f.p.Events[i].Payload = strings.ReplaceAll(f.p.Events[i].Payload, was, rec.ContentHash)
+		}
+	}
+	const disagree = "FAIL the bundle and task version 1 do not agree on whether a confirmation started the work"
+	const unlisted = "FAIL task version 1 names answer answer-1 on decision board board-1 version 1 as the confirmation it started from"
+	for name, c := range map[string]struct {
+		change func(*changeFixture)
+		want   string
+	}{
+		"left out, as an older instance writes it": {func(f *changeFixture) { f.p.Change.StartedFrom, f.p.Change.Decisions = nil, DecisionsNone }, disagree},
+		"left out, the rest recorded":              {func(f *changeFixture) { f.p.Change.StartedFrom = nil }, disagree},
+		"listed as a board of the task": {func(f *changeFixture) {
+			f.p.Change.Boards, f.p.Change.StartedFrom = []ChangeBoard{*f.p.Change.StartedFrom}, nil
+		}, "FAIL decision board board-1 is not in the bundle or is not a board for task " + chTask},
+		"its answer not listed":     {func(f *changeFixture) { f.p.Change.StartedFrom.Answers = []string{} }, unlisted},
+		"its answer not in file":    {func(f *changeFixture) { f.p.Records, f.p.Signatures = f.p.Records[1:], f.p.Signatures[1:] }, unlisted},
+		"its board not in file":     {func(f *changeFixture) { f.p.SupportingRecords = f.p.SupportingRecords[1:] }, unlisted},
+		"another holder's board":    {func(f *changeFixture) { rerecord(f, "board-1", "holder-1", "holder-2") }, "FAIL decision board board-1 is not in the bundle or is not a board for task holder-1"},
+		"another board text":        {func(f *changeFixture) { rerecord(f, "board-1", "fingerprint", "Fingerprint") }, unlisted},
+		"another answer text":       {func(f *changeFixture) { rerecord(f, "answer-1", `"action"`, `"note":"x","action"`) }, unlisted},
+		"another signer":            {func(f *changeFixture) { f.p.Signatures[0].SignerID = "u2" }, "FAIL task version 1 names signer u1 for the confirmation it started from"},
+		"its signature is not real": {func(f *changeFixture) { f.p.Signatures[0].Assertion = f.p.Signatures[1].Assertion }, `NOT PROVED decision board board-1: its answer has no verified "decision:answered" signature`},
+		"its signature is missing":  {func(f *changeFixture) { f.p.Signatures = f.p.Signatures[1:] }, `NOT PROVED decision board board-1: its answer has no verified "decision:answered" signature`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := confirmedChange(t)
+			c.change(f)
+			got := said(CheckWith(f.seal(), f.options()))
+			if !strings.Contains(got, c.want) || strings.Contains(got, "PASS no decision recorded") || strings.Contains(got, "PASS the summary of the card was confirmed") {
+				t.Fatalf("want %q and no claim about the decision in:\n%s", c.want, got)
+			}
+		})
+	}
+}
+
+func TestConfirmationSaysWhenTheStartOfTheTaskIsMissing(t *testing.T) {
+	const line = "NOT CHECKED that no work started before the confirmation"
+	f := confirmedChange(t)
+	if got := said(CheckWith(f.seal(), f.options())); strings.Contains(got, line) {
+		t.Fatalf("the file holds the task's first version:\n%s", got)
+	}
+	f.p.Events = slices.DeleteFunc(f.p.Events, func(e Event) bool { return e.Kind == "task.created" })
+	if got := said(CheckWith(f.seal(), f.options())); !strings.Contains(got, line) {
+		t.Fatalf("want %q in:\n%s", line, got)
+	}
+}
+
+func TestChangeBundleConfirmationMustAcceptThatIssue(t *testing.T) {
+	const accept, reject = `{"action":"accept","decisionId":"intake-confirm","optionId":"start"}`, `{"action":"reject","decisionId":"intake-confirm"}`
+	const notAccepted = "FAIL answer answer-1 does not plainly accept decision board board-1 version "
+	const notAsked = "FAIL decision board board-1 version 1 does not ask to confirm the issue text"
+	const notCounted = "FAIL the confirmation task version 1 started from does not count"
+	const earlier = "FAIL task version 1 names answer answer-1 as the confirmation it started from, and answer answer-0 to the same board was signed no later"
+	for name, c := range map[string]struct {
+		edit func(*confirmed)
+		want string
+	}{
+		"plain":                                 {func(*confirmed) {}, ""},
+		"an earlier answer by nobody asked":     {func(c *confirmed) { c.first, c.firstBy = reject, "u2" }, ""},
+		"an earlier answer to an older version": {func(c *confirmed) { c.before, c.first = "another issue", reject }, ""},
+		"the task holds another issue":          {func(c *confirmed) { c.title = "Drop the table" }, "FAIL task version 1 holds another issue text than the one it says was confirmed"},
+		"an earlier board version was accepted": {func(c *confirmed) { c.before = "another issue" }, notAccepted + "2"},
+		"the board asks something else":         {func(c *confirmed) { c.asks = `{"id":"grant"}` }, notAsked},
+		"the board asks two things":             {func(c *confirmed) { c.asks += `,{"id":"grant"}` }, notAsked},
+		"the board names another issue":         {func(c *confirmed) { c.board = "Issue text fingerprint (SHA-256): " + hashOf("another issue") }, notAsked},
+		"rejected first, accepted later":        {func(c *confirmed) { c.first = reject }, earlier},
+		"signed after the board expired":        {func(c *confirmed) { c.expires = "2026-11-01T00:01:00Z" }, notCounted},
+		"the board has no end date":             {func(c *confirmed) { c.expires = "" }, notCounted},
+		"the board asks someone else":           {func(c *confirmed) { c.answerers = `"u2"` }, notCounted},
+		"signed after the work started":         {func(c *confirmed) { c.early = true }, "FAIL the work started before it was confirmed: event 2 records a version of task " + chTask + ", and signer u1 signed the confirmation only in event 5"},
+		"no option":                             {func(c *confirmed) { c.response = `{"action":"accept","decisionId":"intake-confirm"}` }, notAccepted + "1"},
+		"unknown option": {func(c *confirmed) {
+			c.response = `{"action":"accept","decisionId":"intake-confirm","optionId":"other"}`
+		}, notAccepted + "1"},
+		"rejected": {func(c *confirmed) { c.response = reject }, notAccepted + "1"},
+		"accepted with changes": {func(c *confirmed) {
+			c.response = `{"action":"accept","changes":"more","decisionId":"intake-confirm","optionId":"start"}`
+		}, notAccepted + "1"},
+		"answers another decision": {func(c *confirmed) { c.response = `{"action":"accept","decisionId":"scope-widen","optionId":"start"}` }, notAccepted + "1"},
+		"answers twice":            {func(c *confirmed) { c.response = accept + `,` + reject }, notAccepted + "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := confirmedChange(t, c.edit)
+			r := CheckWith(f.seal(), f.options())
+			got := said(r)
+			passed := strings.Contains(got, "PASS the summary of the card was confirmed")
+			unread := strings.Contains(got, "NOT CHECKED what the confirmed summary says: the checks and the Scope in task version 1 are not compared with the text of decision board board-1")
+			if c.want == "" && (len(r.Failures)+len(r.NotProved) != 0 || !passed || !unread) {
+				t.Fatalf("an honest confirmation:\n%s", got)
+			}
+			if c.want != "" && (!strings.Contains(got, c.want) || passed || strings.Contains(got, "PASS no decision recorded")) {
+				t.Fatalf("want %q and no claim that it was confirmed in:\n%s", c.want, got)
+			}
+		})
+	}
+}
+
+func TestIssueHashStaysAsExported(t *testing.T) {
+	if got := IssueSHA256("Größe", "Body\n"); got != "b02ccf07dba9f734bab550810ff4ec2bb593bd52fc831c4206e5646951355537" {
+		t.Fatalf("the formula changed: %s; bundles already exported name the old one", got)
+	}
+}
+
+func TestAnswersBoardNeedsVersionAndHash(t *testing.T) {
+	answer := Record{Canonical: `{"boardHash":"a","boardVersion":1}`}
+	if !answersBoard(answer, 1, "a") || answersBoard(answer, 2, "a") || answersBoard(answer, 1, "b") {
+		t.Fatal("an answer to another version or another text of the board was taken as an answer to this one")
+	}
+}
+
+func TestStartedFromReadsOnlyAConfirmation(t *testing.T) {
+	for content, wantErr := range map[string]bool{
+		`{}`: false, `{"contract":"old"}`: false, `{"contract":{"acceptance":[]}}`: false, `{"contract":{"intake":{"source":"unconfirmed"}}}`: false,
+		`{"contract":{"intake":{"source":"confirmed"}}}`: true, `{"contract":{"intake":"x"}}`: true, `{"contract":{"intake":{}}}`: true,
+		`{"contract":{"intake":{"source":"other","readerTaskId":"t","issueSHA256":"` + hashOf("i") + `","board":{"recordId":"b","version":1,"hash":"` + hashOf("b") + `","answerRecordId":"a","answerHash":"` + hashOf("a") + `","signerId":"u"}}}}`: true,
+	} {
+		if got, err := StartedFrom([]byte(content)); got != nil || (err != nil) != wantErr {
+			t.Errorf("%s: %+v, %v", content, got, err)
+		}
+	}
+}
+
 // Encoding/json keeps the last of two equal keys and matches keys in any
 // letter case, so a person reading the raw file could read text the checker
 // did not. Both are refused, in the envelope and at every depth of the payload.
@@ -1632,8 +1840,13 @@ func (w wrongSigner) Sign(_ io.Reader, _ []byte, _ crypto.SignerOpts) ([]byte, e
 
 func TestSignChangeChecksWhatTheSignerAnswered(t *testing.T) {
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
-	if _, err := SignChange("{}", wrongSigner{key}); err == nil || !strings.Contains(err.Error(), "does not verify") {
+	if _, err := SignChange(`{"format":"`+ChangeFormat+`"}`, wrongSigner{key}); err == nil || !strings.Contains(err.Error(), "does not verify") {
 		t.Fatalf("a signer that signed something else produced a file: %v", err)
+	}
+	for _, payload := range []string{"{}", `{"format":"` + SignedFormat + `"}`, "not json"} {
+		if _, err := SignChange(payload, key); err == nil {
+			t.Fatalf("signed %q as a change bundle", payload)
+		}
 	}
 }
 
@@ -1649,4 +1862,112 @@ func TestChangeBundleOlderTaskWithNoListOfSources(t *testing.T) {
 		t.Fatalf("a task with no list of sources must not get the line %q:\n%s", DecisionsNone, got)
 	}
 	t.Logf("result lines for an older task with no list of sources, under -strict:\n%s\n%s", printed(out), out.Summary())
+}
+
+func enforcedChange(t testing.TB, named bool, kind, said string, source string) *changeFixture {
+	t.Helper()
+	const request = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	f := newChange(t)
+	f.p.Format = ChangeFormatV2
+	task := f.record(chTask, 1, taskContent("", ""), "merge:approved")
+	f.p.Change.Approval = ChangeApproval{SignatureID: "sig-" + chTask + "-1", Version: 1}
+	f.p.Change.Decisions = DecisionsNone
+	f.finish(task, chCommit, CheckedVersion{Version: 1, TaskHash: task.ContentHash, Commit: chCommit}, func(f *changeFixture) {
+		c := &f.p.Change
+		c.Checked.CheckpointRequestHash = request
+		basis := ReviewBasis{Source: OffrunnerSource, Kind: kind, CheckpointRequestHash: request}
+		if !named {
+			basis.CheckpointRequestHash = ""
+		}
+		seq := f.event(ReviewVerdictKind, map[string]any{"taskId": chTask, "version": 1, "taskHash": c.Checked.TaskHash, "commit": chCommit, "verdict": said, "source": source, "checkpointRequestHash": request})
+		c.ReviewVerdict = ChangeVerdict{Stored: true, Verdict: said, EventSequence: seq, Events: []uint64{seq}}
+		switch kind {
+		case BasisStatement:
+			basis.StatementSequence = seq
+		case BasisCoordinator:
+			basis.CoordinatorCommentID, basis.TakeoverBy = 77, "lead"
+		}
+		c.ReviewBasis = &basis
+		if !named {
+			c.ReviewVerdict = ChangeVerdict{Statement: VerdictNotStored}
+		}
+		f.mergeExtra = map[string]any{"reviewSource": OffrunnerSource, "reviewBasis": basis.Event(), "checkpointRequestHash": basis.CheckpointRequestHash, "takeoverBy": basis.TakeoverBy}
+	})
+	return f
+}
+
+func TestChangeBundleV2ReviewBasis(t *testing.T) {
+	for name, c := range map[string]struct {
+		build  func(t testing.TB) *changeFixture
+		mutate func(f *changeFixture)
+		want   string
+		fail   bool
+	}{
+		"a statement basis": {func(t testing.TB) *changeFixture {
+			return enforcedChange(t, true, BasisStatement, "no blocking issues", OffrunnerSource)
+		}, nil,
+			`PASS review verdict: "no blocking issues", stored as event`, false},
+		"a statement basis that could not verify": {func(t testing.TB) *changeFixture {
+			return enforcedChange(t, true, BasisStatement, "could not verify", OffrunnerSource)
+		}, nil,
+			`NOT PROVED review verdict: the control plane's review stored "could not verify"`, false},
+		"a coordinator basis": {func(t testing.TB) *changeFixture {
+			return enforcedChange(t, true, BasisCoordinator, "could not verify", OffrunnerSource)
+		}, nil,
+			"NOT PROVED review verdict: not proved by a stored review: coordinator takeover by lead (comment 77 on the pull request)", false},
+		"a coordinator takeover that names no checkpoint": {func(t testing.TB) *changeFixture {
+			return enforcedChange(t, false, BasisCoordinator, "could not verify", OffrunnerSource)
+		}, nil,
+			"NOT PROVED review verdict: not proved by a stored review: coordinator takeover by lead (comment 77 on the pull request), with no publish checkpoint named", false},
+		"a coordinator takeover with no checkpoint that names a statement": {func(t testing.TB) *changeFixture {
+			return enforcedChange(t, false, BasisCoordinator, "could not verify", OffrunnerSource)
+		}, func(f *changeFixture) { f.p.Change.ReviewBasis.StatementSequence = f.riskAt },
+			"FAIL review basis: a coordinator takeover names its comment and who took over", true},
+		"a runner statement listed under a coordinator takeover": {func(t testing.TB) *changeFixture {
+			return enforcedChange(t, true, BasisCoordinator, "no blocking issues", "")
+		}, nil,
+			"is not the control plane's review of task version 1 at its publish checkpoint", true},
+		"no basis": {func(t testing.TB) *changeFixture {
+			return enforcedChange(t, true, BasisNone, "could not verify", OffrunnerSource)
+		}, nil,
+			"FAIL review basis: the merge recorded no review it was decided on", true},
+		"a runner statement as the basis": {func(t testing.TB) *changeFixture {
+			return enforcedChange(t, true, BasisStatement, "no blocking issues", "")
+		}, nil,
+			"FAIL review basis: event ", true},
+		"a basis the merge event does not name": {func(t testing.TB) *changeFixture {
+			return enforcedChange(t, true, BasisStatement, "no blocking issues", OffrunnerSource)
+		},
+			func(f *changeFixture) { f.p.Change.ReviewBasis.StatementSequence = f.riskAt }, "FAIL review basis: the bundle says the merge was decided on", true},
+		"a v2 bundle with no basis": {func(t testing.TB) *changeFixture {
+			return enforcedChange(t, true, BasisStatement, "no blocking issues", OffrunnerSource)
+		},
+			func(f *changeFixture) { f.p.Change.ReviewBasis = nil }, "FAIL review basis: a forelead-change-bundle-v2 bundle names the review", true},
+		"an enforced merge in a v1 bundle": {func(t testing.TB) *changeFixture {
+			return enforcedChange(t, true, BasisStatement, "no blocking issues", OffrunnerSource)
+		},
+			func(f *changeFixture) { f.p.Format = ChangeFormat }, "FAIL review verdict: the merge was decided on the control plane's own review", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := c.build(t)
+			if c.mutate != nil {
+				c.mutate(f)
+			}
+			out, err := Verify(f.seal(), Input{RPID: rp, Origin: origin, Signers: f.listFile()})
+			got := said(Report{Lines: out.Lines})
+			if err != nil || !strings.Contains(got, c.want) || (out.Fail != 0) != c.fail {
+				t.Fatalf("want %q (fail %v):\n%s", c.want, c.fail, got)
+			}
+		})
+	}
+	f := enforcedChange(t, true, BasisStatement, "no blocking issues", OffrunnerSource)
+	var env ChangeEnvelope
+	if err := json.Unmarshal(f.seal(), &env); err != nil || env.Format != ChangeFormatV2 {
+		t.Fatalf("a v2 payload is sealed as %q: %v", env.Format, err)
+	}
+	env.Format = ChangeFormat
+	raw, _ := json.Marshal(env)
+	if out, _ := Verify(raw, Input{RPID: rp, Origin: origin, Signers: f.listFile()}); out.Fail == 0 {
+		t.Fatalf("a v2 payload under a v1 label passed:\n%s", said(Report{Lines: out.Lines}))
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,6 +100,10 @@ func exampleSource(kind string, rec auditexport.Record, role string) string {
 
 // exampleChange is the payload of the worked example.
 func exampleChange(t *testing.T) auditexport.ChangePayload {
+	return exampleChangeOf(t, nil, nil)
+}
+
+func exampleChangeOf(t *testing.T, result, basis map[string]any) auditexport.ChangePayload {
 	t.Helper()
 	b := &changeBuilder{t: t, p: auditexport.ChangePayload{Format: auditexport.ChangeFormat, WorkspaceID: "ws-example", Origin: exampleOrigin, ExportedAt: "2026-11-03T12:00:00Z",
 		Events: []auditexport.Event{}, Records: []auditexport.Record{}, SupportingRecords: []auditexport.Record{}, Signatures: []auditexport.Signature{}}}
@@ -116,11 +121,15 @@ func exampleChange(t *testing.T) auditexport.ChangePayload {
 		Checked:  auditexport.CheckedVersion{Version: 1, TaskHash: task.ContentHash, Commit: changeCommit},
 		Approval: auditexport.ChangeApproval{SignatureID: "sig-" + changeTask, Version: 1},
 		Boards:   []auditexport.ChangeBoard{{RecordID: board.RecordID, Answers: []string{answer.RecordID}}}}
-	c.Statements.Risk = b.event(true, "task.risk_classes.recorded", bind(map[string]any{"riskClasses": []map[string]any{{"class": "money", "files": []string{"internal/cart/total.go"}}}}))
+	c.Statements.Risk = b.event(true, "task.risk_classes.recorded", bind(map[string]any{"riskClasses": []map[string]any{{"class": "money", "files": []string{"internal/cart/total.go"}}, {"class": "workspace", "name": "Payments", "files": []string{"internal/cart/total.go"}}}}))
 	c.Statements.Acceptance = b.event(true, "task.acceptance_check.reported", bind(map[string]any{"status": "checked", "items": []map[string]any{{"number": 1, "item": "Totals are rounded to the cent", "result": "met", "reason": "a test rounds three totals"}}}))
-	verdict := b.event(true, auditexport.ReviewVerdictKind, bind(map[string]any{"verdict": "no blocking issues", "basis": "derived"}))
+	said := bind(map[string]any{"verdict": "no blocking issues", "basis": "derived"})
+	maps.Copy(said, result)
+	verdict := b.event(true, auditexport.ReviewVerdictKind, said)
 	c.ReviewVerdict = auditexport.ChangeVerdict{Stored: true, Verdict: "no blocking issues", EventSequence: verdict, Events: []uint64{verdict}}
-	merge := b.event(true, "task.merge.attempted", map[string]any{"taskId": changeTask, "version": 1, "commit": changeCommit, "action": "merge", "result": "merged", "repository": changeRepo, "prNumber": changePR})
+	merged := map[string]any{"taskId": changeTask, "version": 1, "commit": changeCommit, "action": "merge", "result": "merged", "repository": changeRepo, "prNumber": changePR}
+	maps.Copy(merged, basis)
+	merge := b.event(true, "task.merge.attempted", merged)
 	c.Merged = auditexport.MergedCommit{Commit: changeCommit, Source: auditexport.MergedByEvent, EventSequence: merge}
 	b.event(true, "task.transitioned", map[string]any{"taskId": changeTask, "sequence": 7, "from": "in_review", "to": "merged"})
 	b.event(false, "task.created", map[string]any{"taskId": "someone-elses-task"})
@@ -221,7 +230,7 @@ func TestWorkedChangeExample(t *testing.T) {
 			"PASS          4 record versions: the trail records each with the content hash in this file",
 			"PASS          merge approval: signature sig-task-example-2 is on task task-example-2 version 1, the version checked",
 			"PASS          the commit that merged is the commit that was checked (" + changeCommit + "), by merge event (event 12); the instance records it as the pull request's last commit",
-			"PASS          risk classes: event 9 (task.risk_classes.recorded) for task version 1 at the checked commit names 1: money",
+			"PASS          risk classes: event 9 (task.risk_classes.recorded) for task version 1 at the checked commit names 2: money, workspace \"Payments\"",
 			"PASS          acceptance check: event 10 (task.acceptance_check.reported) for task version 1: checked, 1 of 1 items met; it is a model's judgement",
 			"PASS          check results: event 15 (task.checks.recorded) is the check history of pull request 42: 1 commits read, 1 checks failed at least once",
 			"PASS          check results: the gate results of runner runner-example-1 for task version 1 at the checked commit match their digest: unit tests passed, lint passed",

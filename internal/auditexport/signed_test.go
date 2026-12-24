@@ -113,7 +113,7 @@ func TestSignedExportRefusals(t *testing.T) {
 			return in
 		}, 0, "NOT ANCHORED signed by this instance: not anchored: the signature on this export matches the key in the file, and a forged file can carry its own key; give -signers with a list that names the instance key (forelead-signers-v2 or forelead-signers-v3)"},
 		"a change bundle's signature": {func() []byte {
-			env, err := SignChange(envelopeOf(t, good).Payload, exportInstance("example"))
+			env, err := sign(ChangeFormat, envelopeOf(t, good).Payload, exportInstance("example"))
 			if err != nil {
 				t.Fatal(err)
 			}
