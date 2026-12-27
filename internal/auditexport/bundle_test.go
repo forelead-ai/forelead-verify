@@ -38,10 +38,15 @@ func assertion(t testing.TB, recordID string, version int, hash, meaning string)
 // assertionBy is assertion with the passkey given, so one credential can sign several records.
 func assertionBy(t testing.TB, key *ecdsa.PrivateKey, recordID string, version int, hash, meaning string, credential ...string) sigverify.Assertion {
 	t.Helper()
+	target, _ := json.Marshal(map[string]any{"records": []map[string]any{{"recordId": recordID, "version": version, "contentHash": hash}}, "meaning": meaning})
+	return assertionOver(t, key, target, credential...)
+}
+
+func assertionOver(t testing.TB, key *ecdsa.PrivateKey, target []byte, credential ...string) sigverify.Assertion {
+	t.Helper()
 	point, _ := key.PublicKey.Bytes()
 	cose := append([]byte{0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20}, point[1:33]...)
 	cose = append(append(cose, 0x22, 0x58, 0x20), point[33:]...)
-	target, _ := json.Marshal(map[string]any{"records": []map[string]any{{"recordId": recordID, "version": version, "contentHash": hash}}, "meaning": meaning})
 	nonce := []byte("0123456789abcdef0123456789abcdef")
 	mac := hmac.New(sha256.New, nonce)
 	mac.Write(target)

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -39,6 +40,7 @@ type changeFixture struct {
 	// Sequence numbers of the events finish writes, for tests that edit them.
 	riskAt, acceptedAt, verdictAt, mergeAt, movedAt, checksAt uint64
 	mergeExtra                                                map[string]any
+	signerExtra, signedExtra                                  map[string]any
 }
 
 func newChange(t testing.TB) *changeFixture {
@@ -106,7 +108,11 @@ func (f *changeFixture) record(id string, version int, content, meaning string) 
 	f.p.Records = append(f.p.Records, rec)
 	f.p.Signatures = append(f.p.Signatures, Signature{SignatureID: sig, RecordID: id, Version: version, ContentHash: rec.ContentHash, SignerID: "u1", PrintedName: "Ada", Meaning: meaning,
 		SignedAt: "2026-11-01T00:00:00Z", Assertion: assertionBy(f.t, f.passkey, id, version, rec.ContentHash, meaning)})
-	f.event("record.signed", map[string]any{"recordId": id, "version": version, "contentHash": rec.ContentHash, "signatureId": sig})
+	signed := map[string]any{"recordId": id, "version": version, "contentHash": rec.ContentHash, "signatureId": sig}
+	if id == chTask {
+		maps.Copy(signed, f.signedExtra)
+	}
+	f.event("record.signed", signed)
 	f.p.Signatures[len(f.p.Signatures)-1].SignedAt = f.p.Events[len(f.p.Events)-1].OccurredAt // one clock reading, as the product writes them
 	return rec
 }
@@ -151,6 +157,7 @@ func (f *changeFixture) finish(checked Record, commit string, accepted CheckedVe
 	for k, v := range f.mergeExtra {
 		merge[k] = v
 	}
+	maps.Copy(merge, f.signerExtra)
 	f.mergeAt = f.event("task.merge.attempted", merge)
 	f.movedAt = f.event("task.transitioned", map[string]any{"taskId": chTask, "sequence": 9, "from": "in_review", "to": "merged"})
 	f.skip()
@@ -1864,7 +1871,7 @@ func TestChangeBundleOlderTaskWithNoListOfSources(t *testing.T) {
 	t.Logf("result lines for an older task with no list of sources, under -strict:\n%s\n%s", printed(out), out.Summary())
 }
 
-func enforcedChange(t testing.TB, named bool, kind, said string, source string) *changeFixture {
+func enforcedChange(t testing.TB, named bool, kind, said string, source string, older ...func(f *changeFixture)) *changeFixture {
 	t.Helper()
 	const request = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	f := newChange(t)
@@ -1873,6 +1880,9 @@ func enforcedChange(t testing.TB, named bool, kind, said string, source string) 
 	f.p.Change.Approval = ChangeApproval{SignatureID: "sig-" + chTask + "-1", Version: 1}
 	f.p.Change.Decisions = DecisionsNone
 	f.finish(task, chCommit, CheckedVersion{Version: 1, TaskHash: task.ContentHash, Commit: chCommit}, func(f *changeFixture) {
+		for _, before := range older {
+			before(f)
+		}
 		c := &f.p.Change
 		c.Checked.CheckpointRequestHash = request
 		basis := ReviewBasis{Source: OffrunnerSource, Kind: kind, CheckpointRequestHash: request}

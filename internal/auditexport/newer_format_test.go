@@ -77,3 +77,12 @@ func TestAnUnknownFieldSaysHowToTellAChangeFromANewerFile(t *testing.T) {
 		}
 	}
 }
+
+func TestABrokenFileInAKnownFormatFails(t *testing.T) {
+	for _, format := range []string{Format, FormatV2, SignedFormat, ChangeFormat, ChangeFormatV2, ChangeFormatV3, ChangeFormatV4, ChangeFormatV5} {
+		out, err := Verify([]byte(`{"format":"`+format+`","events":1}`), Input{RPID: rp, Origin: origin})
+		if err != nil || out.Fail == 0 {
+			t.Errorf("%s: %v %+v", format, err, out)
+		}
+	}
+}

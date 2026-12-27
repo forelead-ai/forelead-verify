@@ -111,6 +111,10 @@ For a change bundle:
   server's signature vouches that none was left out.
 - **That the approver was allowed to approve.** The server applies that rule,
   and the bundle cannot show it.
+- **Whether a signer worked on the change.** An export can hold a signed
+  setting that whoever worked on a change can't sign its merge. The tool checks
+  the setting and where it stands in the trail. Whether a signer had worked on
+  the change is the server's word.
 - **That the checked commit is the one the approver looked at.** The passkey
   signs a version of the task. The link from that version to a commit is the
   server's record.

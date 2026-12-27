@@ -166,7 +166,7 @@ func join(files []Part) (Bundle, []part, error) {
 		}
 	}
 	last := list[newest].b
-	j := Bundle{Format: Format, WorkspaceID: first.b.WorkspaceID, ExportedAt: last.ExportedAt, Selection: last.Selection, Contiguous: true,
+	j := Bundle{WorkspaceID: first.b.WorkspaceID, ExportedAt: last.ExportedAt, Selection: last.Selection, Contiguous: true,
 		FirstSequence: list[0].first, LastSequence: list[len(list)-1].last, ChainHead: last.ChainHead,
 		Events: []Event{}, Records: []Record{}, Signatures: []Signature{}}
 	earlier := map[Record]bool{} // the record versions earlier parts hold
@@ -182,6 +182,8 @@ func join(files []Part) (Bundle, []part, error) {
 			earlier[rec] = true
 		}
 	}
+	j.SettingAtStart = list[0].b.SettingAtStart
+	j.Format = FormatFor(j)
 	return j, list, nil
 }
 

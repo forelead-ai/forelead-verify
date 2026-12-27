@@ -93,6 +93,14 @@ type Bundle struct {
 	Events        []Event     `json:"events"`
 	Records       []Record    `json:"records"`
 	Signatures    []Signature `json:"signatures"`
+
+	SettingAtStart *SettingAtStart `json:"settingAtStart,omitempty"`
+}
+
+type SettingAtStart struct {
+	Event     Event     `json:"event"`
+	Record    Record    `json:"record"`
+	Signature Signature `json:"signature"`
 }
 
 // Signer is one trusted passkey. CredentialID and PublicKey are lowercase hex,
@@ -294,7 +302,13 @@ func validOptions(r *Report, o Options) bool {
 // checkExport checks an audit export read from one file, with env its envelope
 // when signed, or joined from the files of an export made in parts.
 func checkExport(r *Report, b Bundle, o Options, parts []part, env *ChangeEnvelope) {
-	r.proved("a %s file for workspace %s: %d events, %d record versions, %d signatures", Format, b.WorkspaceID, len(b.Events), len(b.Records), len(b.Signatures))
+	r.proved("a %s file for workspace %s: %d events, %d record versions, %d signatures", b.Format, b.WorkspaceID, len(b.Events), len(b.Records), len(b.Signatures))
+	if parts == nil {
+		checkFormat(r, "the file", b)
+	}
+	for _, p := range parts {
+		checkFormat(r, phrase(p.name), p.b)
+	}
 	o.foreign = !checkWorkspace(r, b.WorkspaceID, o)
 	r.group = "instance signature"
 	signed := env != nil || slices.ContainsFunc(parts, func(p part) bool { return p.env != nil })
@@ -313,10 +327,13 @@ func checkExport(r *Report, b Bundle, o Options, parts []part, env *ChangeEnvelo
 	if parts != nil {
 		checkParts(r, b, parts)
 	}
+	b = withStart(r, b)
 	r.group = "records"
 	content := checkRecords(r, b)
 	r.group = "signatures"
-	checkSignatures(r, b, content, o)
+	verified := checkSignatures(r, b, content, o)
+	r.group = "who may sign a merge"
+	checkSignerRule(r, b, verified, parts, o)
 	if o.Dated && !o.foreign {
 		r.group = "signer list and trail"
 		checkEnrolment(r, b, o)
@@ -331,7 +348,7 @@ func parse(raw []byte) (Bundle, error) {
 	if err := newerFormat(raw); err != nil {
 		return b, err
 	}
-	if b.Format != Format {
+	if b.Format != Format && b.Format != FormatV2 {
 		return b, fmt.Errorf("unknown export format %q (this checker reads %s)", Clip(b.Format), Format)
 	}
 	return b, nil
@@ -636,6 +653,11 @@ func checkSignatures(r *Report, b Bundle, content map[string]bool, o Options) ma
 			r.fail("%s: it signs content hash %s, and the record content in this file does not have that hash, so the signed content is not the content in this file", label, s.ContentHash)
 			continue
 		}
+		meaning, closes := phrase("with this meaning"), p["afterMerge"] != nil
+		if closes {
+			label += ", closed after the merge"
+			meaning = closingWords(p["afterMerge"])
+		}
 		var signer Signer
 		ok := false
 		if s.Assertion.CredentialID != "" {
@@ -652,20 +674,29 @@ func checkSignatures(r *Report, b Bundle, content map[string]bool, o Options) ma
 		}
 		x := sigverify.Export{Event: s.Assertion}
 		x.Signature.SignatureID, x.Signature.RecordID, x.Signature.Version, x.Signature.ContentHash, x.Signature.Meaning = s.SignatureID, s.RecordID, s.Version, s.ContentHash, s.Meaning
-		switch err := sigverify.Verify(x, o.RPID, o.Origin, pinned); {
+		err := sigverify.Verify(x, o.RPID, o.Origin, pinned)
+		if signs, approves := closesTask(s); err == nil && (signs != closes || closes == approves || closes && s.Meaning != "merge:approved") {
+			if signs && !closes {
+				r.fail("%s: the passkey signed that it closes the task after the merge, and the trail says it approves the merge", label)
+			} else {
+				r.fail("%s: the trail says it closes the task after the merge, and the passkey did not sign that", label)
+			}
+			continue
+		}
+		switch {
 		case err == nil && ok:
-			verified[s.SignatureID] = true
+			verified[s.SignatureID] = !closes
 			who := phrasef("signed by %s (signer list)", signer.Name)
 			if s.PrintedName != signer.Name {
 				who += "; " + phrase(strings.Replace(string(called), "the signer", "this signer", 1))
 			}
-			r.proved("%s, %s: the passkey assertion signs content hash %s of this record version with this meaning, for relying party %s at %s", label, who, s.ContentHash, o.RPID, o.Origin)
+			r.proved("%s, %s: the passkey assertion signs content hash %s of this record version %s, for relying party %s at %s", label, who, s.ContentHash, meaning, o.RPID, o.Origin)
 			if dated {
 				checkDates(r, label, s, signer, times[s.SignatureID], t, m)
 			}
 		case err == nil:
-			verified[s.SignatureID] = true
-			r.proved("%s, %s: the passkey assertion signs content hash %s of this record version with this meaning, for relying party %s at %s", label, called, s.ContentHash, o.RPID, o.Origin)
+			verified[s.SignatureID] = !closes
+			r.proved("%s, %s: the passkey assertion signs content hash %s of this record version %s, for relying party %s at %s", label, called, s.ContentHash, meaning, o.RPID, o.Origin)
 		case errors.Is(err, sigverify.ErrNotVerifiable):
 			if ok {
 				called = phrasef("the credential id is the one the signer list gives for %s, but nothing could be checked", signer.Name)
@@ -828,6 +859,9 @@ func ExportSigners(raw []byte) (SignerList, error) {
 			return SignerList{}, errors.New("the export is not what the instance key in it signed, so no list is made from it")
 		}
 		signatures = b.Signatures
+		if b.SettingAtStart != nil {
+			signatures = append(signatures, b.SettingAtStart.Signature)
+		}
 	}
 	keys := map[string]string{}
 	for _, s := range signatures {

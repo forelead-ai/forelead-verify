@@ -532,7 +532,7 @@ func isHash(s string) bool {
 	return err == nil && len(v) == sha256.Size && s == strings.ToLower(s)
 }
 
-var signDomains = map[string]string{ChangeFormat: changeSignDomain, ChangeFormatV2: changeSignDomain, ChangeFormatV3: changeSignDomain, ChangeFormatV4: changeSignDomain, SignedFormat: exportSignDomain}
+var signDomains = map[string]string{ChangeFormat: changeSignDomain, ChangeFormatV2: changeSignDomain, ChangeFormatV3: changeSignDomain, ChangeFormatV4: changeSignDomain, ChangeFormatV5: changeSignDomain, SignedFormat: exportSignDomain}
 
 // signedMessage is what the instance key signs: the format's domain label, then
 // the SHA-256 of the payload text, whatever the file's size, so a key service
@@ -596,7 +596,7 @@ func instanceSigned(env ChangeEnvelope) bool {
 func isChange(raw []byte) bool { return changeFormat(formatOf(raw)) }
 
 func changeFormat(format string) bool {
-	return format == ChangeFormat || format == ChangeFormatV2 || format == ChangeFormatV3 || format == ChangeFormatV4
+	return format == ChangeFormat || format == ChangeFormatV2 || format == ChangeFormatV3 || format == ChangeFormatV4 || format == ChangeFormatV5
 }
 
 // formatOf is a file's first top-level "format" value, or "". It reads only
@@ -846,10 +846,14 @@ func checkChange(r *Report, raw []byte, o Options) {
 			k.sound = append(k.sound, rec)
 		}
 	}
+	if p.Format == ChangeFormatV5 {
+		k.format = ReviewFormat(c.ReviewBasis)
+	}
 	k.trail()
 
 	r.group = "signatures"
-	k.verified = checkSignatures(r, Bundle{WorkspaceID: p.WorkspaceID, Events: p.Events, Records: p.Records, Signatures: p.Signatures}, content, o)
+	signed := Bundle{WorkspaceID: p.WorkspaceID, Events: p.Events, Records: p.Records, Signatures: p.Signatures}
+	k.verified = checkSignatures(r, signed, content, o)
 
 	// A check that is tied to something that failed is not made: it could
 	// only add a reason that is not the real one.
@@ -876,6 +880,9 @@ func checkChange(r *Report, raw []byte, o Options) {
 		k.sources()
 	}
 
+	r.group = "who may sign a merge"
+	k.signerRule(signed, p.Format)
+
 	r.group = "not checked"
 	r.unchecked("who made each commit: the bundle names commits by id; who wrote or committed them is the code host's record")
 	r.unchecked("anything only the code host holds: the code, the commit the merge created on the base branch, the pull request's reviews and comments, and whether its checks ran there as stated")
@@ -893,10 +900,10 @@ func checkChange(r *Report, raw []byte, o Options) {
 	if !c.ReviewVerdict.Stored {
 		r.unchecked("the review verdict: %s", VerdictNotStored)
 	}
-	if p.Format == ChangeFormatV3 {
+	if k.format == ChangeFormatV3 {
 		k.personUnchecked()
 	}
-	if p.Format == ChangeFormatV4 {
+	if k.format == ChangeFormatV4 {
 		k.overruleUnchecked()
 	}
 	if len(k.chain) > 1 {
@@ -1027,9 +1034,15 @@ func (k *changeCheck) approval() {
 	i := slices.IndexFunc(k.sigs, func(s Signature) bool {
 		return at >= 0 && s.SignatureID == c.Approval.SignatureID && s.Meaning == "merge:approved" && s.RecordID == c.TaskID && s.Version == c.Approval.Version && s.ContentHash == k.chain[at].TaskHash
 	})
+	closes := false
+	if i >= 0 {
+		closes, _ = closesTask(k.sigs[i])
+	}
 	switch {
 	case i < 0:
 		k.r.fail("merge approval: no \"merge:approved\" signature on task %s version %d is in the bundle, or the bundle's links do not lead back to that version", c.TaskID, c.Approval.Version)
+	case closes:
+		k.r.fail("merge approval: signature %s was made to close the task after its pull request was merged by hand, so it approves no merge", c.Approval.SignatureID)
 	case !k.verified[c.Approval.SignatureID]:
 		k.r.not("merge approval: signature %s has no verified passkey proof in the file, so the approval rests on the instance alone", c.Approval.SignatureID)
 	case at == 0:

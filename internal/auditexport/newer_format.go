@@ -10,7 +10,7 @@ import (
 
 var (
 	numberedFormat = regexp.MustCompile(`^(forelead-(?:signed-audit-export|audit-export|change-bundle)-v)([1-9][0-9]{0,3})(?:-|$)`)
-	newestFormats  = []string{Format, SignedFormat, ChangeFormatV4}
+	newestFormats  = []string{FormatV2, SignedFormat, ChangeFormatV5}
 )
 
 func newerFormat(raw []byte) error {
