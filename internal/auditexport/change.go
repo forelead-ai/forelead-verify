@@ -532,7 +532,7 @@ func isHash(s string) bool {
 	return err == nil && len(v) == sha256.Size && s == strings.ToLower(s)
 }
 
-var signDomains = map[string]string{ChangeFormat: changeSignDomain, ChangeFormatV2: changeSignDomain, ChangeFormatV3: changeSignDomain, ChangeFormatV4: changeSignDomain, ChangeFormatV5: changeSignDomain, SignedFormat: exportSignDomain}
+var signDomains = map[string]string{ChangeFormat: changeSignDomain, ChangeFormatV2: changeSignDomain, ChangeFormatV3: changeSignDomain, ChangeFormatV4: changeSignDomain, ChangeFormatV5: changeSignDomain, ChangeFormatV6: changeSignDomain, SignedFormat: exportSignDomain}
 
 // signedMessage is what the instance key signs: the format's domain label, then
 // the SHA-256 of the payload text, whatever the file's size, so a key service
@@ -596,7 +596,7 @@ func instanceSigned(env ChangeEnvelope) bool {
 func isChange(raw []byte) bool { return changeFormat(formatOf(raw)) }
 
 func changeFormat(format string) bool {
-	return format == ChangeFormat || format == ChangeFormatV2 || format == ChangeFormatV3 || format == ChangeFormatV4 || format == ChangeFormatV5
+	return format == ChangeFormat || format == ChangeFormatV2 || format == ChangeFormatV3 || format == ChangeFormatV4 || format == ChangeFormatV5 || format == ChangeFormatV6
 }
 
 // formatOf is a file's first top-level "format" value, or "". It reads only
@@ -802,6 +802,33 @@ type changeCheck struct {
 	report    *ReviewReport
 	twice     bool
 	o         Options
+
+	unsealed  bool
+	gated     *gateEvidence
+	point     overruledResult
+	confirmed uint64
+}
+
+type gateEvidence struct {
+	Commit       string       `json:"commit"`
+	SourceCommit string       `json:"sourceCommit"`
+	RunnerID     string       `json:"runnerId"`
+	TaskVersion  int          `json:"taskVersion"`
+	TaskHash     string       `json:"taskHash"`
+	Results      []gateResult `json:"results"`
+	SecretScan   struct {
+		Base string `json:"base"`
+	} `json:"secretScan"`
+}
+
+type gateResult struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Skip   *struct {
+		Patterns    []string `json:"patterns"`
+		Base        string   `json:"base"`
+		ChangedHash string   `json:"changedHash"`
+	} `json:"skip"`
 }
 
 func checkChange(r *Report, raw []byte, o Options) {
@@ -818,7 +845,9 @@ func checkChange(r *Report, raw []byte, o Options) {
 	}
 
 	r.group = "instance signature"
+	failed := len(r.Failures)
 	checkInstance(r, env, p, o)
+	unsealed := len(r.Failures) > failed
 
 	r.group = "audit trail"
 	trail := Bundle{WorkspaceID: p.WorkspaceID, ChainHead: p.ChainHead, Events: p.Events}
@@ -827,7 +856,7 @@ func checkChange(r *Report, raw []byte, o Options) {
 	r.group = "records"
 	all := Bundle{Records: append(slices.Clone(p.Records), p.SupportingRecords...)}
 	content := checkRecords(r, all)
-	k := &changeCheck{r: r, c: c, format: p.Format, workspace: p.WorkspaceID, report: p.ReviewReport, o: o, events: map[uint64]event{}, records: map[string]Record{}, sigs: p.Signatures}
+	k := &changeCheck{r: r, c: c, format: p.Format, workspace: p.WorkspaceID, report: p.ReviewReport, o: o, unsealed: unsealed, events: map[uint64]event{}, records: map[string]Record{}, sigs: p.Signatures}
 	for _, x := range p.Events {
 		e := event{Event: x}
 		_ = json.Unmarshal([]byte(x.Payload), &e.p)
@@ -846,7 +875,7 @@ func checkChange(r *Report, raw []byte, o Options) {
 			k.sound = append(k.sound, rec)
 		}
 	}
-	if p.Format == ChangeFormatV5 {
+	if p.Format == ChangeFormatV5 || p.Format == ChangeFormatV6 {
 		k.format = ReviewFormat(c.ReviewBasis)
 	}
 	k.trail()
@@ -875,7 +904,7 @@ func checkChange(r *Report, raw []byte, o Options) {
 		k.gates(p.GateResults)
 		if !k.broken {
 			k.manifests(p.RunManifests)
-			k.verdict()
+			k.verdict(p.Format)
 		}
 		k.sources()
 	}
@@ -1375,19 +1404,7 @@ func (k *changeCheck) gates(g *GateResults) {
 		k.r.not("no gate results are stored for task version %d", c.Checked.Version)
 		return
 	}
-	var evidence struct {
-		Commit      string `json:"commit"`
-		RunnerID    string `json:"runnerId"`
-		TaskVersion int    `json:"taskVersion"`
-		TaskHash    string `json:"taskHash"`
-		Results     []struct {
-			Name   string `json:"name"`
-			Status string `json:"status"`
-			Skip   *struct {
-				Patterns []string `json:"patterns"`
-			} `json:"skip"`
-		} `json:"results"`
-	}
+	var evidence gateEvidence
 	sum := sha256.Sum256([]byte(g.Evidence))
 	if hex.EncodeToString(sum[:]) != g.EvidenceSHA256 || json.Unmarshal([]byte(g.Evidence), &evidence) != nil {
 		k.r.fail("check results: the gate results do not match their digest, so they were changed")
@@ -1428,6 +1445,7 @@ func (k *changeCheck) gates(g *GateResults) {
 		// Stored before the runner that delivered them was recorded beside them.
 		k.r.not("check results: the gate results %s (%s), and the bundle does not name the runner that delivered them, so that they are runner %s's rests on the results' own word", at, phrase(strings.Join(results, ", ")), evidence.RunnerID)
 	default:
+		k.gated = &evidence
 		k.r.proved("check results: the gate results of runner %s %s: %s", evidence.RunnerID, at, phrase(strings.Join(results, ", ")))
 	}
 }
@@ -1472,9 +1490,9 @@ func (k *changeCheck) manifests(list []RunManifest) {
 // statements come first; when it has none, those of the nearest version the
 // links lead back to that has any, as the approval is carried. The merge
 // depended on the verdict, so only "no blocking issues" passes.
-func (k *changeCheck) verdict() {
+func (k *changeCheck) verdict(format string) {
 	c, v := k.c, k.c.ReviewVerdict
-	if k.mergedAt == 0 {
+	if k.mergedAt == 0 || !k.rightFormat(format) {
 		return
 	}
 	merge := k.events[c.Merged.EventSequence]

@@ -1981,3 +1981,23 @@ func TestChangeBundleV2ReviewBasis(t *testing.T) {
 		t.Fatalf("a v2 payload under a v1 label passed:\n%s", said(Report{Lines: out.Lines}))
 	}
 }
+
+func TestAnEarlierUnconfirmedCriterionPassesTheChecker(t *testing.T) {
+	for name, extra := range map[string]map[string]any{
+		"a plain unfinished review": {"reason": "the review did not complete", "basis": "none"},
+		"only the criterion open": {"reason": "the review finished and only the acceptance criterion is open", "basis": "derived", "changedHash": strings.Repeat("c", 64),
+			"calls": []map[string]any{{"kind": "criterion", "batch": 1, "requestSha256": strings.Repeat("3", 64), "answerSha256": strings.Repeat("4", 64)}}},
+	} {
+		f := plain(t, taskContent("", ""), func(f *changeFixture) {
+			payload := map[string]any{"taskId": chTask, "commit": chCommit, "verdict": "could not verify"}
+			maps.Copy(payload, extra)
+			unsure := f.event(ReviewVerdictKind, payload)
+			clean := f.verdict(chCommit, "no blocking issues")
+			f.p.Change.ReviewVerdict = ChangeVerdict{Stored: true, Verdict: "no blocking issues", EventSequence: clean, Events: []uint64{unsure, clean}}
+		})
+		out, err := Verify(f.seal(), Input{RPID: rp, Origin: origin, Signers: f.listFile(), Strict: true})
+		if err != nil || out.Code != 0 {
+			t.Errorf("%s: %v %s\n%s", name, err, out.Summary(), said(Report{Lines: out.Lines}))
+		}
+	}
+}

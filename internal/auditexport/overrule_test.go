@@ -19,6 +19,7 @@ type overruleCase struct {
 	block                map[string]any
 	payload              func(f *changeFixture)
 	noList, linked       bool
+	earlier              []any
 }
 
 func finding(id string, more ...any) map[string]any {
@@ -75,7 +76,7 @@ func overruledChange(t testing.TB, edit func(c *overruleCase)) *changeFixture {
 			"undecided": []any{finding("u1", "line", 9, "reason", "Once a day.")}, "openPoints": []any{map[string]any{"point": settledByPerson[0], "reason": "I tried it."}}}
 		maps.Copy(block, p.block)
 		record := map[string]any{"kind": PersonReviewKind, "decision": OverruleDecision, "subject": "task", "task": map[string]any{"id": chTask, "version": version, "hash": task.ContentHash},
-			"workspaceId": "ws-1", "repository": chRepo, "prNumber": fmt.Sprint(chPR), "base": "main", "commit": chCommit, "fingerprint": hashOf("x"), "results": []any{block},
+			"workspaceId": "ws-1", "repository": chRepo, "prNumber": fmt.Sprint(chPR), "base": "main", "commit": chCommit, "fingerprint": hashOf("x"), "results": append(p.earlier, block),
 			"proposedBy": "u2", "githubUserId": "2002", "derivedFrom": []string{}}
 		maps.Copy(record, p.record)
 		content, err := json.Marshal(record)

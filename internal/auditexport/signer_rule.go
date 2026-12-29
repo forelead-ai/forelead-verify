@@ -613,7 +613,7 @@ func ReviewFormat(b *ReviewBasis) string {
 
 func (k *changeCheck) signerRule(b Bundle, format string) {
 	_, checks := mergesOf(b)
-	if format != ChangeFormatV5 {
+	if format != ChangeFormatV5 && format != ChangeFormatV6 {
 		if FormatFor(b) == FormatV2 || slices.ContainsFunc(checks, func(c mergeRow) bool { return c.SignerRuleRecord != "" }) {
 			k.r.fail("who may sign a merge: this file holds a signed setting on it, and a %s bundle cannot show that; it needs %s", format, ChangeFormatV5)
 		}

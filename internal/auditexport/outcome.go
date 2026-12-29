@@ -147,12 +147,13 @@ func options(in Input, change bool) (Options, error) {
 // decide counts the lines and gives the verdict and the exit code.
 func decide(lines []Line, strict, change bool) Outcome {
 	out := Outcome{Lines: lines, ChangeBundle: change}
-	unchecked, overruled := false, false
+	unchecked, overruled, confirmed := false, false, false
 	for _, l := range out.Lines {
 		switch l.Status {
 		case "PASS":
 			out.Pass++
 			overruled = overruled || strings.HasPrefix(l.Text, "overrule: ")
+			confirmed = confirmed || strings.HasPrefix(l.Text, "confirmation: ")
 		case "FAIL":
 			out.Fail++
 		case "NOT PROVED":
@@ -176,7 +177,12 @@ func decide(lines []Line, strict, change bool) Outcome {
 	case open > 0:
 		out.Verdict = "nothing failed; read the NOT PROVED and NOT ANCHORED lines for what this does not show"
 	}
-	if overruled && out.Code == 0 {
+	if confirmed && out.Code == 0 {
+		out.Verdict += "; Forelead's review could NOT verify this change, and a person confirmed that it does what its card asks"
+		if overruled {
+			out.Verdict += " and overruled what it had blocked in another version"
+		}
+	} else if overruled && out.Code == 0 {
 		out.Verdict += "; Forelead's review did NOT pass this change, and a person overruled it"
 	}
 	if unchecked && out.Code == 0 {
